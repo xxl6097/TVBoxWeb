@@ -35,7 +35,7 @@ import (
 
 // 版本信息（通过 ldflags -X 注入，默认值兜底）。
 var (
-	AppVersion = "v1.13.0"
+	AppVersion = "v1.14.0"
 	BuildTime  = "unknown"
 )
 
@@ -134,6 +134,7 @@ func Handler() *http.ServeMux {
 	mux.HandleFunc("/api/live/channels", hLiveChannels)
 	mux.HandleFunc("/api/live/favs", hLiveFavs)
 	mux.HandleFunc("/api/live/epg", hLiveEpg)
+	mux.HandleFunc("/api/live/epg/batch", hLiveEpgBatch)
 	mux.HandleFunc("/api/live/fav/toggle", hLiveFavToggle)
 	mux.HandleFunc("/api/live/rank/one", hLiveRankOne)
 	mux.HandleFunc("/api/live/rank", hLiveRank)
@@ -232,8 +233,14 @@ func normalizeDepth(v any, depth int) any {
 		out := reflect.MakeSlice(rv.Type(), rv.Len(), rv.Len())
 		for i := 0; i < rv.Len(); i++ {
 			n := normalizeDepth(rv.Index(i).Interface(), depth+1)
-			if reflect.TypeOf(n).AssignableTo(rv.Type().Elem()) {
-				out.Index(i).Set(reflect.ValueOf(n))
+			// normalizeDepth 对 nil 指针会返回 nil；这里必须先判 nil 再取
+			// reflect.TypeOf —— 对 nil 调用 AssignableTo 会直接 panic。
+			if n == nil {
+				continue
+			}
+			nv := reflect.ValueOf(n)
+			if nv.Type().AssignableTo(rv.Type().Elem()) {
+				out.Index(i).Set(nv)
 			}
 		}
 		return out.Interface()
@@ -244,7 +251,18 @@ func normalizeDepth(v any, depth int) any {
 		out := reflect.MakeMap(rv.Type())
 		iter := rv.MapRange()
 		for iter.Next() {
-			out.SetMapIndex(iter.Key(), reflect.ValueOf(normalizeDepth(iter.Value().Interface(), depth+1)))
+			n := normalizeDepth(iter.Value().Interface(), depth+1)
+			if n == nil {
+				// 值为 nil 时保留原键（SetMapIndex 传零值会删键，语义就不对了）
+				out.SetMapIndex(iter.Key(), iter.Value())
+				continue
+			}
+			nv := reflect.ValueOf(n)
+			if nv.Type().AssignableTo(rv.Type().Elem()) {
+				out.SetMapIndex(iter.Key(), nv)
+			} else {
+				out.SetMapIndex(iter.Key(), iter.Value())
+			}
 		}
 		return out.Interface()
 	case reflect.Struct:
@@ -253,8 +271,13 @@ func normalizeDepth(v any, depth int) any {
 			f := rv.Field(i)
 			if f.CanInterface() {
 				n := normalizeDepth(f.Interface(), depth+1)
-				if reflect.TypeOf(n).AssignableTo(rv.Type().Field(i).Type) {
-					out.Field(i).Set(reflect.ValueOf(n))
+				if n == nil {
+					// 字段本身就是 nil（典型：EpgBrief.Now / .Next），保持零值
+					continue
+				}
+				nv := reflect.ValueOf(n)
+				if nv.Type().AssignableTo(rv.Type().Field(i).Type) {
+					out.Field(i).Set(nv)
 				} else {
 					out.Field(i).Set(f)
 				}
@@ -1271,8 +1294,64 @@ func hLiveProbeChannels(w http.ResponseWriter, r *http.Request) {
 	if len(req.Channels) > 40 {
 		req.Channels = req.Channels[:40]
 	}
-	dead := liveprobe.Channels(req.Channels, func(ch model.Channel, alive bool) {}, 4)
-	ok(w, map[string]any{"dead": dead, "total": len(req.Channels)})
+	// 除了数量，还要把具体哪几台连不上回给前端 —— 直播页要按 URL 给这些台
+	// 标题加删除线，只回一个数字的话前端没法逐行标记。
+	var mu sync.Mutex
+	var deadChs []model.Channel
+	dead := liveprobe.Channels(req.Channels, func(ch model.Channel, alive bool) {
+		if alive {
+			return
+		}
+		mu.Lock()
+		deadChs = append(deadChs, ch)
+		mu.Unlock()
+	}, 4)
+	deadURLs := make([]string, 0, len(deadChs))
+	for _, ch := range deadChs {
+		deadURLs = append(deadURLs, ch.URL)
+	}
+	ok(w, map[string]any{
+		"dead":     dead,
+		"total":    len(req.Channels),
+		"deadURLs": deadURLs,
+	})
+}
+
+// hLiveEpgBatch POST /api/live/epg/batch
+//
+// body: {"names": ["CCTV1", ...], "url": "可选，省略用设置里的 EPG 地址", "force": false}
+// 一次拿回整组频道的「正在播出 / 接下来」，直播页抽屉和节目单面板都用它，
+// 避免一个频道打一次 /api/live/epg。
+func hLiveEpgBatch(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Names []string `json:"names"`
+		URL   string   `json:"url"`
+		Force bool     `json:"force"`
+	}
+	if err := body(r, &req); err != nil {
+		fail(w, 400, "参数错误")
+		return
+	}
+	u := req.URL
+	if u == "" {
+		u = store.EpgURL()
+	}
+	if !guardSourceURL(w, u) {
+		return
+	}
+	if len(req.Names) > 1000 {
+		req.Names = req.Names[:1000]
+	}
+	res, err := live.FetchEPGBriefCtx(r.Context(), u, req.Names, req.Force)
+	if err != nil {
+		status, code := 502, ErrUpstream
+		if strings.Contains(err.Error(), "尚未配置") {
+			status, code = 400, ErrBadRequest
+		}
+		failWith(w, status, code, err.Error())
+		return
+	}
+	ok(w, map[string]any{"channels": res})
 }
 
 // hPeek 单条流探活（直播换台前用）。

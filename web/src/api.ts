@@ -18,6 +18,8 @@ import type {
   Channel,
   LiveScore,
   EpgResult,
+  EpgBrief,
+  ProbeChannelsResult,
   QLevel,
   WebdavSource,
   WebdavEntry,
@@ -331,17 +333,33 @@ export const api = {
   setLiveUrl: (url: string) => post('/live/url', { url }),
   liveSources: () => get<RawLive[]>('/live/sources'),
   setLiveSources: (lives: RawLive[]) => post('/live/sources', { lives }),
-  liveChannels: (url?: string) =>
+  /**
+   * 拉直播频道树。fresh=true 时加一个时间戳参数绕过前端 IndexedDB 缓存
+   * （直播页工具栏的「刷新」必须真的重新拉，不能吃 5 分钟内的旧列表）。
+   */
+  liveChannels: (url?: string, fresh = false) =>
     get<{ root: LiveDir; groups: ChannelGroup[]; url: string }>(
-      `/live/channels${url ? `?url=${encodeURIComponent(url)}` : ''}`
+      `/live/channels${url ? `?url=${encodeURIComponent(url)}` : ''}` +
+        (fresh ? `${url ? '&' : '?'}_t=${Date.now()}` : '')
     ),
   liveFavs: () => get<Channel[]>('/live/favs'),
   toggleLiveFav: (ch: Channel) => post<{ added: boolean }>('/live/fav/toggle', ch),
   liveRankOne: (name: string, url: string) => post<LiveScore>('/live/rank/one', { name, url }),
   liveRank: (items: LiveScore[]) => post<LiveScore[]>('/live/rank', { items }),
-  liveProbeChannels: (channels: Channel[]) => post<{ dead: number; total: number }>('/live/probe/channels', { channels }),
+  liveProbeChannels: (channels: Channel[]): Promise<ProbeChannelsResult> =>
+    post<ProbeChannelsResult>('/live/probe/channels', { channels }),
   liveEpg: (name: string, url?: string) =>
     get<EpgResult>(`/live/epg?name=${encodeURIComponent(name)}` + (url ? `&url=${encodeURIComponent(url)}` : '')),
+  /**
+   * 批量节目单：一次拿回整组频道的「正在播出 / 接下来」。
+   * force=true 让后端丢掉 30 分钟缓存重新拉（「刷新节目单」用）。
+   */
+  liveEpgBatch: (names: string[], opts: { url?: string; force?: boolean } = {}, signal?: AbortSignal) =>
+    post<{ channels: EpgBrief[] }>(
+      '/live/epg/batch',
+      { names, url: opts.url || '', force: !!opts.force },
+      signal
+    ).then((r) => r.channels),
   peek: (url: string) => get<{ alive: boolean }>(`/peek?url=${encodeURIComponent(url)}`),
 
   crawlSummary: () => get<{ summary: string; last: number; running: boolean; processed: number; total: number }>('/crawl'),

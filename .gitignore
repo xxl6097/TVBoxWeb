@@ -15,6 +15,10 @@ release/
 web/node_modules/
 web/dist/
 
+# Python（图标生成脚本）
+__pycache__/
+*.pyc
+
 # 系统
 .DS_Store
 

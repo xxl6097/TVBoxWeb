@@ -9,7 +9,9 @@
  * 5. WebSocket（/ws）：不拦截
  */
 
-const VERSION = 'yzz-v1'
+// 换应用图标时务必一起改版本号：/icons/* 走 Cache-First，
+// 只换文件不改 VERSION 的话，老用户会一直看到缓存的旧图标。
+const VERSION = 'yzz-v2'
 
 const CACHE_SHELL = `${VERSION}-shell`
 const CACHE_STATIC = `${VERSION}-static`
@@ -23,6 +25,8 @@ const PRECACHE_URLS = [
   '/icons/icon-192.png',
   '/icons/icon-512.png',
   '/icons/icon-maskable-192.png',
+  '/icons/icon-maskable-512.png',
+  '/icons/app_icon.png',
   '/icons/favicon-32.png',
   '/icons/apple-touch-icon.png'
 ]

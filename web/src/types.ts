@@ -210,6 +210,25 @@ export interface EpgResult {
   next: EpgProgram | null
 }
 
+/**
+ * 批量节目单里单个频道的精简信息（POST /api/live/epg/batch）。
+ * 只带「正在播出 / 接下来」，用于抽屉里的节目行和直播页的节目单面板。
+ */
+export interface EpgBrief {
+  name: string
+  has: boolean
+  now: EpgProgram | null
+  next: EpgProgram | null
+}
+
+/** 批量频道探活结果（POST /api/live/probe/channels） */
+export interface ProbeChannelsResult {
+  dead: number
+  total: number
+  /** 连不上的频道 URL，用于逐行标灰/删除线 */
+  deadURLs: string[]
+}
+
 export interface QLevel {
   height: number
   width: number

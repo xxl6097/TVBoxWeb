@@ -33,13 +33,12 @@
       html.light #boot { color: #f5c400; }
       .boot-mark {
         width: 56px; height: 56px;
-        display: grid; place-items: center;
-        border-radius: 16px;
-        border: 1px solid rgba(255, 255, 255, 0.14);
-        background: rgba(0, 0, 0, 0.25);
+        border-radius: 14px;
+        overflow: hidden;
         animation: boot-in 0.5s ease-out both;
+        box-shadow: 0 6px 22px rgba(0, 0, 0, 0.35);
       }
-      html.light .boot-mark { border-color: rgba(0, 0, 0, 0.1); background: rgba(0, 0, 0, 0.04); }
+      .boot-mark img { display: block; width: 100%; height: 100%; }
       .boot-bar {
         width: 92px; height: 2px; border-radius: 2px;
         background: rgba(255, 255, 255, 0.12);
@@ -61,12 +60,12 @@
         .boot-bar i { width: 100%; }
       }
     </style>
-    <script type="module" crossorigin src="/assets/index-465e3c08.js"></script>
-    <link rel="modulepreload" crossorigin href="/assets/vendor-7892c689.js">
-    <link rel="modulepreload" crossorigin href="/assets/vendor-ep-icons-641a6e79.js">
-    <link rel="modulepreload" crossorigin href="/assets/vendor-ep-14c4e9f5.js">
+    <script type="module" crossorigin src="/assets/index-665823e9.js"></script>
+    <link rel="modulepreload" crossorigin href="/assets/vendor-c93ec285.js">
+    <link rel="modulepreload" crossorigin href="/assets/vendor-ep-icons-6a20bf1f.js">
+    <link rel="modulepreload" crossorigin href="/assets/vendor-ep-fa6bf301.js">
     <link rel="stylesheet" href="/assets/vendor-ep-5c4d6dc7.css">
-    <link rel="stylesheet" href="/assets/index-6e7c29b3.css">
+    <link rel="stylesheet" href="/assets/index-838fe1ff.css">
   </head>
   <body>
     <!--
@@ -76,12 +75,7 @@
     -->
     <div id="boot">
       <div class="boot-mark">
-        <svg viewBox="0 0 48 48" width="34" height="34" fill="none" aria-hidden="true">
-          <rect x="5" y="9" width="30" height="21" rx="4" stroke="currentColor" stroke-width="2.2" />
-          <path d="M38 17l5.5-3.5v21L38 31" stroke="currentColor" stroke-width="2.2"
-                stroke-linecap="round" stroke-linejoin="round" />
-          <path d="M13 38h14" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" />
-        </svg>
+        <img src="/icons/app_icon.png" width="56" height="56" alt="" aria-hidden="true" />
       </div>
       <div class="boot-bar"><i></i></div>
     </div>

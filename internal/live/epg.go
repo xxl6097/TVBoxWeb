@@ -128,6 +128,124 @@ func FetchEPGCtx(ctx context.Context, epgURL, channel string) (EpgResult, error)
 	return out, nil
 }
 
+// EpgBrief 批量查询用的精简节目信息：只回「正在播出 / 接下来」。
+//
+// 直播页的抽屉里每个频道都要显示一行「现在播什么」，如果按频道逐个调
+// /api/live/epg，一屏几十个频道就是几十次请求；这里一次解析整份 XMLTV、
+// 批量匹配，返回体也只有一个 now/next。
+type EpgBrief struct {
+	Name string      `json:"name"`
+	Has  bool        `json:"has"`
+	Now  *EpgProgram `json:"now"`
+	Next *EpgProgram `json:"next"`
+}
+
+// FetchEPGBriefCtx 一次解析、批量匹配多个频道名。
+// 匹配不到节目的频道 Has=false（前端就只显示台名，不显示节目行）。
+// force=true 时先丢弃该地址的缓存，强制重新下载（给「刷新节目单」用）。
+func FetchEPGBriefCtx(ctx context.Context, epgURL string, names []string, force bool) ([]EpgBrief, error) {
+	out := make([]EpgBrief, 0, len(names))
+	if strings.TrimSpace(epgURL) == "" {
+		return out, fmt.Errorf("尚未配置 EPG 节目单地址")
+	}
+	if len(names) == 0 {
+		return out, nil
+	}
+	if force {
+		epgMu.Lock()
+		delete(epgCache, epgURL)
+		epgMu.Unlock()
+	}
+	body, err := fetchEPGBody(ctx, epgURL)
+	if err != nil {
+		return out, err
+	}
+	var tv xmltv
+	if err := xml.Unmarshal([]byte(strings.TrimSpace(body)), &tv); err != nil {
+		return out, fmt.Errorf("EPG 格式无法解析（请使用 XMLTV 格式）：%v", err)
+	}
+
+	// channel id → 该频道的节目（按开始时间排序，now/next 才有意义）
+	byID := map[string][]EpgProgram{}
+	for _, p := range tv.Programmes {
+		st := parseEPGTime(p.Start)
+		if st == 0 {
+			continue
+		}
+		byID[p.Channel] = append(byID[p.Channel], EpgProgram{
+			Start: st,
+			Stop:  parseEPGTime(p.Stop),
+			Title: strings.TrimSpace(p.Title),
+			Desc:  strings.TrimSpace(p.Desc),
+		})
+	}
+	for id := range byID {
+		progs := byID[id]
+		sort.Slice(progs, func(i, j int) bool { return progs[i].Start < progs[j].Start })
+		byID[id] = progs
+	}
+
+	// 归一化后的台名 / id → channel id 列表
+	idsByName := map[string][]string{}
+	addName := func(key, id string) {
+		if key == "" {
+			return
+		}
+		for _, v := range idsByName[key] {
+			if v == id {
+				return
+			}
+		}
+		idsByName[key] = append(idsByName[key], id)
+	}
+	for _, c := range tv.Channels {
+		addName(normalizeChannel(c.ID), c.ID)
+		for _, n := range c.Names {
+			addName(normalizeChannel(n), c.ID)
+		}
+	}
+
+	now := time.Now().UnixMilli()
+	for _, name := range names {
+		b := EpgBrief{Name: name}
+		key := normalizeChannel(name)
+		ids := idsByName[key]
+		if len(ids) == 0 {
+			// 精确匹配不到再做包含匹配（源里的台名常带「高清」「超清」后缀，
+			// normalizeChannel 已去掉常见后缀，但还会有「CCTV1 综合」这种差异）
+			for k, v := range idsByName {
+				if channelMatch(k, key) {
+					ids = append(ids, v...)
+					if len(ids) > 8 {
+						break
+					}
+				}
+			}
+		}
+		var progs []EpgProgram
+		for _, id := range ids {
+			progs = append(progs, byID[id]...)
+		}
+		if len(progs) == 0 {
+			out = append(out, b)
+			continue
+		}
+		sort.Slice(progs, func(i, j int) bool { return progs[i].Start < progs[j].Start })
+		for i := range progs {
+			p := &progs[i]
+			if b.Now == nil && p.Start <= now && (p.Stop == 0 || p.Stop > now) {
+				b.Now = p
+			}
+			if b.Next == nil && p.Start > now {
+				b.Next = p
+			}
+		}
+		b.Has = b.Now != nil
+		out = append(out, b)
+	}
+	return out, nil
+}
+
 // fetchEPGBody 同一地址 30 分钟内复用，避免每次切台都重新下载整份 EPG。
 func fetchEPGBody(ctx context.Context, u string) (string, error) {
 	epgMu.Lock()
@@ -177,9 +295,26 @@ func normalizeChannel(s string) string {
 	return s
 }
 
+// channelMatch 台名宽松匹配。
+//
+// 允许「CCTV1 高清」对上「CCTV1 综合」这种带节目类型后缀的情况，但数字边界
+// 必须守住：原来用 strings.Contains，`CCTV1` 会把 `CCTV13`、`CCTV15` 一起命中，
+// 批量匹配时这些台会显示成同一个频道的节目单。所以改成「前缀匹配 + 前缀后面
+// 不能紧接数字」。
 func channelMatch(a, b string) bool {
 	if a == "" || b == "" {
 		return false
 	}
-	return a == b || strings.Contains(a, b) || strings.Contains(b, a)
+	if a == b {
+		return true
+	}
+	short, long := a, b
+	if len(short) > len(long) {
+		short, long = long, short
+	}
+	if !strings.HasPrefix(long, short) {
+		return false
+	}
+	c := long[len(short)]
+	return c < '0' || c > '9'
 }

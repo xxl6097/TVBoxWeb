@@ -75,8 +75,11 @@ function onTouchEnd(e: TouchEvent) {
   const t = e.changedTouches[0]
   const dx = t.clientX - edgeStartX
   const dy = t.clientY - edgeStartY
-  // 右滑超过 70px 且横向为主 → 返回（播放页有自己的手势系统，跳过）
-  if (dx > 70 && Math.abs(dx) > Math.abs(dy) * 1.5 && route.name !== 'play') {
+  // 右滑超过 70px 且横向为主 → 返回。
+  // 播放页有自己的手势系统；直播页是全屏抽屉，手机上左缘拖动常常是在横滑
+  // 分组胶囊（从屏幕最左边往右拖很常见），误触会直接退出去 —— 也跳过。
+  // 直播页自己的返回入口在抽屉顶栏（和鸿蒙版一致）。
+  if (dx > 70 && Math.abs(dx) > Math.abs(dy) * 1.5 && route.name !== 'play' && route.name !== 'live') {
     router.back()
   }
 }
@@ -133,12 +136,7 @@ function disagree() {
   <!-- 启动态：与 index.html 的内联骨架保持同一套视觉，避免「骨架 → 文字 → 内容」的跳变 -->
   <div v-if="booting" class="boot">
     <div class="boot-mark" aria-hidden="true">
-      <svg viewBox="0 0 48 48" width="34" height="34" fill="none">
-        <rect x="5" y="9" width="30" height="21" rx="4" stroke="currentColor" stroke-width="2.2" />
-        <path d="M38 17l5.5-3.5v21L38 31" stroke="currentColor" stroke-width="2.2"
-              stroke-linecap="round" stroke-linejoin="round" />
-        <path d="M13 38h14" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" />
-      </svg>
+      <img src="/icons/app_icon.png" width="56" height="56" alt="" />
     </div>
     <div class="boot-bar"><i></i></div>
   </div>
@@ -201,12 +199,15 @@ function disagree() {
 .boot-mark {
   width: 56px;
   height: 56px;
-  display: grid;
-  place-items: center;
-  border-radius: 16px;
-  border: 1px solid var(--border);
-  background: var(--card);
+  border-radius: 14px;
+  overflow: hidden;
+  box-shadow: 0 6px 22px rgba(0, 0, 0, 0.35);
   animation: boot-in 0.5s ease-out both;
+}
+.boot-mark img {
+  display: block;
+  width: 100%;
+  height: 100%;
 }
 .boot-bar {
   width: 92px;
