@@ -7,6 +7,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -53,9 +54,9 @@ type Data struct {
 	SiteHealth    map[string]SiteHealthStat    `json:"siteHealth"` // 站源健康度统计
 	FavGroups     []FavGroup                   `json:"favGroups"`  // 收藏分组列表
 
-	// IgnoreAthical 订阅根部 ignoreAthical=true 的持久化结果：
-	// 点播 CMS 的分类、列表、搜索、首页更新都按它隐藏伦理片。
-	IgnoreAthical bool `json:"ignoreAthical"`
+	// IgnoreAthical 订阅根部 ignoreAthical 的屏蔽词表（分类 / 类型名关键字）。
+	// 类型带兼容解析：老数据文件里是布尔 true 也能读，不会让整个数据文件解析失败。
+	IgnoreAthical model.IgnoreWords `json:"ignoreAthical"`
 }
 
 // SiteHealthStat 站源健康度统计数据。
@@ -331,21 +332,42 @@ func SetCfg(text, source string) {
 	flush()
 }
 
-// IgnoreAthical 当前是否隐藏伦理片（来自订阅 JSON 根部）。
-func IgnoreAthical() bool {
-	mu.RLock()
-	defer mu.RUnlock()
-	return data.IgnoreAthical
+// cleanIgnoreWords 去空白、去重，空串丢弃。
+func cleanIgnoreWords(words []string) model.IgnoreWords {
+	out := make(model.IgnoreWords, 0, len(words))
+	seen := make(map[string]bool, len(words))
+	for _, w := range words {
+		w = strings.TrimSpace(w)
+		if w == "" || seen[w] {
+			continue
+		}
+		seen[w] = true
+		out = append(out, w)
+	}
+	return out
 }
 
-// SetIgnoreAthical 记录订阅根部的 ignoreAthical 开关。值没变就不落盘。
-func SetIgnoreAthical(v bool) {
+// IgnoreWords 当前订阅根部要屏蔽的分类关键字。返回副本，调用方随便改。
+func IgnoreWords() []string {
+	mu.RLock()
+	defer mu.RUnlock()
+	if len(data.IgnoreAthical) == 0 {
+		return nil
+	}
+	out := make([]string, len(data.IgnoreAthical))
+	copy(out, data.IgnoreAthical)
+	return out
+}
+
+// SetIgnoreWords 记录订阅根部的 ignoreAthical 词表。内容没变就不落盘。
+func SetIgnoreWords(words []string) {
+	next := cleanIgnoreWords(words)
 	mu.Lock()
-	if data.IgnoreAthical == v {
+	if slices.Equal(data.IgnoreAthical, next) {
 		mu.Unlock()
 		return
 	}
-	data.IgnoreAthical = v
+	data.IgnoreAthical = next
 	mu.Unlock()
 	flush()
 }

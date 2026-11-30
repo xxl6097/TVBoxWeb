@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/xxl6097/TVBoxWeb/internal/store"
@@ -35,7 +36,7 @@ func jsonServer(t *testing.T, cfg map[string]any) *httptest.Server {
 	return srv
 }
 
-func siteCfg(ignore bool) map[string]any {
+func siteCfg(ignore any) map[string]any {
 	return map[string]any{
 		"name":          "测试订阅",
 		"ignoreAthical": ignore,
@@ -45,10 +46,11 @@ func siteCfg(ignore bool) map[string]any {
 	}
 }
 
-// 订阅根部 ignoreAthical=true 时必须落盘、重启后仍在、并且能从缓存配置恢复。
-func TestSubscriptionIgnoreAthical(t *testing.T) {
+// 订阅根部 ignoreAthical 是字符串数组：必须落盘、重启后仍在、并且能从缓存配置恢复。
+func TestSubscriptionIgnoreWords(t *testing.T) {
 	path := newTestStore(t)
-	srv := jsonServer(t, siteCfg(true))
+	want := []string{"伦理片", "港台三级", "两性课堂"}
+	srv := jsonServer(t, siteCfg(want))
 
 	res, err := LoadSubscriptionCtx(context.Background(), srv.URL)
 	if err != nil {
@@ -60,58 +62,71 @@ func TestSubscriptionIgnoreAthical(t *testing.T) {
 	if store.TotalSites() != 1 {
 		t.Fatalf("站源数期望 1，实际 %d", store.TotalSites())
 	}
-	if !store.IgnoreAthical() {
-		t.Fatal("ignoreAthical=true 没有生效")
+	if got := store.IgnoreWords(); !slices.Equal(got, want) {
+		t.Fatalf("词表期望 %v，实际 %v", want, got)
 	}
 
-	// 模拟重启：重新读同一个数据文件，开关应该还在
+	// 模拟重启：重新读同一个数据文件，词表应该还在
 	if err := store.Init(path); err != nil {
 		t.Fatal(err)
 	}
-	if !store.IgnoreAthical() {
-		t.Fatal("ignoreAthical 没有落盘，重启后丢掉了")
+	if got := store.IgnoreWords(); !slices.Equal(got, want) {
+		t.Fatalf("词表没有落盘，重启后是 %v", got)
 	}
 
 	// Restore 用缓存里的配置原文恢复（启动时站源列表就是这么回来的）
-	store.SetIgnoreAthical(false)
-	if store.IgnoreAthical() {
-		t.Fatal("关闭开关失败")
+	store.SetIgnoreWords(nil)
+	if len(store.IgnoreWords()) != 0 {
+		t.Fatal("清空词表失败")
 	}
 	if !Restore() {
 		t.Fatal("Restore 应从缓存配置恢复站源")
 	}
-	if !store.IgnoreAthical() {
-		t.Fatal("Restore 没有从缓存配置恢复 ignoreAthical")
+	if got := store.IgnoreWords(); !slices.Equal(got, want) {
+		t.Fatalf("Restore 没有从缓存配置恢复词表，实际 %v", got)
 	}
 }
 
-// 再次导入一份不开开关的订阅：开关必须跟着关掉，不能残留。
-func TestSubscriptionIgnoreAthicalTurnOff(t *testing.T) {
+// 再次导入不带该字段的订阅：词表必须清空，不能残留。
+func TestSubscriptionIgnoreWordsTurnOff(t *testing.T) {
 	newTestStore(t)
-	on := jsonServer(t, siteCfg(true))
+	on := jsonServer(t, siteCfg([]string{"伦理片"}))
 	if _, err := LoadSubscriptionCtx(context.Background(), on.URL); err != nil {
 		t.Fatal(err)
 	}
-	if !store.IgnoreAthical() {
-		t.Fatal("首次导入应打开开关")
+	if len(store.IgnoreWords()) != 1 {
+		t.Fatal("首次导入应写入词表")
 	}
-	off := jsonServer(t, siteCfg(false))
+	off := jsonServer(t, siteCfg(nil))
 	if _, err := LoadSubscriptionCtx(context.Background(), off.URL); err != nil {
 		t.Fatal(err)
 	}
-	if store.IgnoreAthical() {
-		t.Fatal("导入不带的订阅后开关应关闭")
+	if len(store.IgnoreWords()) != 0 {
+		t.Fatalf("导入不带词表的订阅后应清空，实际 %v", store.IgnoreWords())
 	}
 }
 
-// 直接导入 TVBox 配置（非订阅接口）也要认这个根部开关。
-func TestLoadConfigIgnoreAthical(t *testing.T) {
+// 老写法 "ignoreAthical": true 仍要能用（等价于屏蔽所有「伦理」分类）。
+func TestSubscriptionIgnoreWordsLegacyBool(t *testing.T) {
 	newTestStore(t)
 	srv := jsonServer(t, siteCfg(true))
+	if _, err := LoadSubscriptionCtx(context.Background(), srv.URL); err != nil {
+		t.Fatal(err)
+	}
+	words := store.IgnoreWords()
+	if !slices.Contains(words, "伦理") {
+		t.Fatalf("老写法 true 应转成含「伦理」的词表，实际 %v", words)
+	}
+}
+
+// 直接导入 TVBox 配置（非订阅接口）也要认这个根部词表。
+func TestLoadConfigIgnoreWords(t *testing.T) {
+	newTestStore(t)
+	srv := jsonServer(t, siteCfg([]string{"两性课堂"}))
 	if _, err := LoadConfigCtx(context.Background(), srv.URL); err != nil {
 		t.Fatal(err)
 	}
-	if !store.IgnoreAthical() {
-		t.Fatal("LoadConfig 没有读取 ignoreAthical")
+	if got := store.IgnoreWords(); !slices.Equal(got, []string{"两性课堂"}) {
+		t.Fatalf("LoadConfig 没有读取 ignoreAthical，实际 %v", got)
 	}
 }

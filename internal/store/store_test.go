@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -44,6 +45,50 @@ func TestAtomicWriteAndBackup(t *testing.T) {
 	}
 	if st, err := os.Stat(dst); err != nil || st.Mode().Perm() != 0o600 {
 		t.Fatalf("数据文件权限应为 0600, got %v, err=%v", st, err)
+	}
+}
+
+// 老版本数据文件里 ignoreAthical 是布尔值（v1.14.3），换成字符串数组后
+// 必须还能读出来 —— 否则整个 store.json 解析失败，服务启动就挂了。
+func TestInitLoadsLegacyIgnoreAthicalBool(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "store.json")
+	if err := os.WriteFile(path, []byte(`{"ignoreAthical":true}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := Init(path); err != nil {
+		t.Fatalf("老数据文件的布尔写法应能读: %v", err)
+	}
+	words := IgnoreWords()
+	if len(words) == 0 {
+		t.Fatal("老写法 true 应转成默认词表")
+	}
+}
+
+func TestIgnoreWordsPersistAndClean(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "store.json")
+	if err := Init(path); err != nil {
+		t.Fatal(err)
+	}
+	// 去空白、去重
+	SetIgnoreWords([]string{" 伦理片 ", "", "港台三级", "伦理片"})
+	want := []string{"伦理片", "港台三级"}
+	got := IgnoreWords()
+	if !slices.Equal(got, want) {
+		t.Fatalf("清洗后词表期望 %v，实际 %v", want, got)
+	}
+	// 重新读盘：数组写法要能落盘再读回
+	if err := Init(path); err != nil {
+		t.Fatal(err)
+	}
+	if got := IgnoreWords(); !slices.Equal(got, want) {
+		t.Fatalf("重读后词表期望 %v，实际 %v", want, got)
+	}
+	// 返回的是副本：外部修改不能污染内部状态
+	got[0] = "被改了"
+	if IgnoreWords()[0] != "伦理片" {
+		t.Fatal("IgnoreWords 应返回副本")
 	}
 }
 

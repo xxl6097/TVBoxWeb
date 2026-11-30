@@ -2,6 +2,7 @@
 package model
 
 import (
+	"encoding/json"
 	"strconv"
 	"strings"
 )
@@ -70,8 +71,52 @@ type RawConfig struct {
 	Spider  string     `json:"spider"`
 	Flags   []string   `json:"flags"`
 	Ads     []string   `json:"ads"`
-	// IgnoreAthical 订阅根部开关：true 时所有点播 CMS 都隐藏「伦理片」分类与条目。
-	IgnoreAthical bool `json:"ignoreAthical"`
+	// IgnoreAthical 订阅根部要屏蔽的分类 / 类型名（关键字列表），命中即隐藏。
+	IgnoreAthical IgnoreWords `json:"ignoreAthical"`
+}
+
+// IgnoreWords 是订阅根部 ignoreAthical 的屏蔽词表。
+//
+// 现行写法是字符串数组：
+//
+//	"ignoreAthical": ["伦理片", "港台三级", "两性课堂"]
+//
+// 为了不让已经写过布尔值的老订阅直接解析失败（v1.14.3 的写法），这里同时兼容：
+//   - true  → 等价于 ["伦理", "倫理"]（老语义：屏蔽所有伦理片分类）
+//   - false / null / 缺省 → 空表，不屏蔽
+//   - 单个字符串 → 当作一个屏蔽词
+type IgnoreWords []string
+
+func (w *IgnoreWords) UnmarshalJSON(b []byte) error {
+	raw := strings.TrimSpace(string(b))
+	switch raw {
+	case "", "null", "false":
+		*w = nil
+		return nil
+	case "true":
+		*w = IgnoreWords{"伦理", "倫理"}
+		return nil
+	}
+	// 单个字符串
+	if strings.HasPrefix(raw, `"`) {
+		var one string
+		if err := json.Unmarshal(b, &one); err != nil {
+			return err
+		}
+		if one = strings.TrimSpace(one); one == "" {
+			*w = nil
+		} else {
+			*w = IgnoreWords{one}
+		}
+		return nil
+	}
+	// 字符串数组（现行写法）
+	var arr []string
+	if err := json.Unmarshal(b, &arr); err != nil {
+		return err
+	}
+	*w = arr
+	return nil
 }
 
 // ============ 接口返回 JSON 结构（已把 "class" 预处理成 catList） ============

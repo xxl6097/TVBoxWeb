@@ -150,6 +150,9 @@ func Run(force bool) CrawlResult {
 		mu.Unlock()
 	}()
 
+	// 屏蔽词表在抓取期间不变，取一次即可（每个条目都取锁没必要）
+	ignoreWords := store.IgnoreWords()
+
 	var bag []model.Vod
 	var dead []string
 	var aliveCount int
@@ -178,8 +181,8 @@ func Run(force bool) CrawlResult {
 					if v.ID == "" || v.Name == "" {
 						continue
 					}
-					// 订阅要求隐藏伦理片：抓取阶段就不让它进 feed（首页「最近更新」）
-					if store.IgnoreAthical() && cms.IsAthicalName(v.TypeName) {
+					// 订阅屏蔽词表：抓取阶段就不让这些分类进 feed（首页「最近更新」）
+					if cms.IsIgnoredName(v.TypeName, ignoreWords) {
 						continue
 					}
 					item := model.Vod{
@@ -288,7 +291,7 @@ func LoadConfigCtx(ctx context.Context, source string) (int, error) {
 	}
 	store.BuildSites(cfg)
 	store.BuildParses(cfg)
-	store.SetIgnoreAthical(cfg.IgnoreAthical)
+	store.SetIgnoreWords(cfg.IgnoreAthical)
 	store.SetCfg(text, source)
 	store.ResetCrawlAt()
 	return store.TotalSites(), nil
@@ -311,7 +314,7 @@ func LoadSubscriptionCtx(ctx context.Context, source string) (store.SubResult, e
 	}
 	r := store.SubResult{Name: cfg.Name}
 	// 订阅根部的 ignoreAthical 与站源一起生效
-	store.SetIgnoreAthical(cfg.IgnoreAthical)
+	store.SetIgnoreWords(cfg.IgnoreAthical)
 	if len(cfg.Sites) > 0 {
 		store.BuildSites(cfg)
 		store.BuildParses(cfg)
@@ -369,7 +372,7 @@ func Restore() bool {
 	store.BuildSites(cfg)
 	store.BuildParses(cfg)
 	// 缓存里存的是配置原文，重启后开关同样要恢复
-	store.SetIgnoreAthical(cfg.IgnoreAthical)
+	store.SetIgnoreWords(cfg.IgnoreAthical)
 	return true
 }
 
