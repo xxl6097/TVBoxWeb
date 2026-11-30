@@ -35,7 +35,7 @@ import (
 
 // 版本信息（通过 ldflags -X 注入，默认值兜底）。
 var (
-	AppVersion = "v1.14.2"
+	AppVersion = "v1.14.3"
 	BuildTime  = "unknown"
 )
 
@@ -452,13 +452,16 @@ func q(r *http.Request, k string) string { return r.URL.Query().Get(k) }
 
 func hStatus(w http.ResponseWriter, r *http.Request) {
 	_, ffmpegReason := FFmpegAvailable()
+	ignoreAthical := store.IgnoreAthical()
+	feed := cms.FilterVods(store.Feed(), ignoreAthical)
 	ok(w, map[string]any{
 		"isCustom":      store.IsCustom(),
 		"subName":       store.SubName(),
 		"configUrl":     store.GetConfigURL(),
 		"totalSites":    store.TotalSites(),
 		"activeSites":   len(store.ActiveSites()),
-		"feedCount":     len(store.Feed()),
+		"feedCount":     len(feed),
+		"ignoreAthical": ignoreAthical, // 订阅根部的开关：前端可据此提示「已隐藏伦理片」
 		"lastCrawl":     store.LastCrawlAt(),
 		"crawlSummary":  store.CrawlSummary(),
 		"liveUrl":       store.LiveURL(),
@@ -744,6 +747,8 @@ func hCategories(w http.ResponseWriter, r *http.Request) {
 		fail(w, 500, err.Error())
 		return
 	}
+	// 订阅根部 ignoreAthical=true：所有站源的伦理片分类都不下发
+	cats = cms.FilterCategories(cats, store.IgnoreAthical())
 	// 缓存 5 分钟
 	writeJSONWithCache(w, 200, cats, 300, etag)
 }
@@ -763,6 +768,15 @@ func hVod(w http.ResponseWriter, r *http.Request) {
 	c := cms.New(*site)
 	if ext := q(r, "ext"); ext != "" {
 		c.SetExtra(ext)
+	}
+
+	// 订阅要求隐藏伦理片：分类入口已经藏掉，这里再兜一层，防止
+	// 带着旧链接 / 收藏进来的 tid 直接列出内容（分类接口有 5 分钟缓存，成本很低）
+	if tid != "" && store.IgnoreAthical() {
+		if cats, e := c.CategoriesCtx(r.Context()); e == nil && cms.IsAthicalTid(cats, tid) {
+			ok(w, model.VodPage{Page: page, PageCount: 1, Total: 0, Items: []model.Vod{}})
+			return
+		}
 	}
 
 	// 父分类聚合：前端把该父分类的子分类 id 用 children 参数传入，
@@ -787,6 +801,8 @@ func hVod(w http.ResponseWriter, r *http.Request) {
 		fail(w, 500, err.Error())
 		return
 	}
+	// 「全部」列表里也可能混进伦理片（站源不分分类的最近更新）
+	pg.Items = cms.FilterVods(pg.Items, store.IgnoreAthical())
 	ok(w, pg)
 }
 
@@ -870,6 +886,8 @@ func hSearch(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	// 搜索命中伦理片时同样不展示（含拼音联想补进来的 feed 条目）
+	list = cms.FilterVods(list, store.IgnoreAthical())
 	ok(w, map[string]any{"list": list, "sites": alive, "total": len(searchable)})
 }
 
@@ -896,7 +914,8 @@ func hSuggest(w http.ResponseWriter, r *http.Request) {
 	}
 	seen := map[string]bool{}
 	var pool []string
-	for _, v := range store.Feed() {
+	// 搜索联想同样不能把伦理片的片名带出来
+	for _, v := range cms.FilterVods(store.Feed(), store.IgnoreAthical()) {
 		if v.Name != "" && !seen[v.Name] {
 			seen[v.Name] = true
 			pool = append(pool, v.Name)
@@ -1392,7 +1411,9 @@ func hCrawl(w http.ResponseWriter, r *http.Request) {
 }
 
 func hFeed(w http.ResponseWriter, r *http.Request) {
-	ok(w, map[string]any{"feed": store.Feed(), "deadKeys": store.DeadKeys(), "summary": store.CrawlSummary()})
+	// 抓取阶段已经跳过伦理片；这里再滤一次，覆盖「订阅后改开关、旧 feed 还在」的情况
+	feed := cms.FilterVods(store.Feed(), store.IgnoreAthical())
+	ok(w, map[string]any{"feed": feed, "deadKeys": store.DeadKeys(), "summary": store.CrawlSummary()})
 }
 
 func hQualityMaster(w http.ResponseWriter, r *http.Request) {

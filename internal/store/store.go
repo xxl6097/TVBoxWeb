@@ -52,6 +52,10 @@ type Data struct {
 	WdHist        []model.WdHistory            `json:"wdHist"`
 	SiteHealth    map[string]SiteHealthStat    `json:"siteHealth"` // 站源健康度统计
 	FavGroups     []FavGroup                   `json:"favGroups"`  // 收藏分组列表
+
+	// IgnoreAthical 订阅根部 ignoreAthical=true 的持久化结果：
+	// 点播 CMS 的分类、列表、搜索、首页更新都按它隐藏伦理片。
+	IgnoreAthical bool `json:"ignoreAthical"`
 }
 
 // SiteHealthStat 站源健康度统计数据。
@@ -323,6 +327,25 @@ func SetCfg(text, source string) {
 		data.CfgURL = source
 		data.CfgCustom = "1"
 	}
+	mu.Unlock()
+	flush()
+}
+
+// IgnoreAthical 当前是否隐藏伦理片（来自订阅 JSON 根部）。
+func IgnoreAthical() bool {
+	mu.RLock()
+	defer mu.RUnlock()
+	return data.IgnoreAthical
+}
+
+// SetIgnoreAthical 记录订阅根部的 ignoreAthical 开关。值没变就不落盘。
+func SetIgnoreAthical(v bool) {
+	mu.Lock()
+	if data.IgnoreAthical == v {
+		mu.Unlock()
+		return
+	}
+	data.IgnoreAthical = v
 	mu.Unlock()
 	flush()
 }

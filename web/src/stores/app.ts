@@ -13,6 +13,8 @@ interface Status {
   liveUrl: string
   privacyAgreed: boolean
   guideDone: boolean
+  /** 订阅根部 ignoreAthical=true：点播站源里的伦理片已被隐藏 */
+  ignoreAthical: boolean
   /** 服务端有 ffmpeg 时才能把 MKV 等容器转封装播放 */
   remux: boolean
   /** 不具备转封装能力时的原因说明（用于提示用户） */

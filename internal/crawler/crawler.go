@@ -178,6 +178,10 @@ func Run(force bool) CrawlResult {
 					if v.ID == "" || v.Name == "" {
 						continue
 					}
+					// 订阅要求隐藏伦理片：抓取阶段就不让它进 feed（首页「最近更新」）
+					if store.IgnoreAthical() && cms.IsAthicalName(v.TypeName) {
+						continue
+					}
 					item := model.Vod{
 						ID: v.ID, Name: v.Name, Pic: v.Pic, Remark: v.Remark,
 						Year: v.Year, Area: v.Area, TypeName: v.TypeName,
@@ -284,6 +288,7 @@ func LoadConfigCtx(ctx context.Context, source string) (int, error) {
 	}
 	store.BuildSites(cfg)
 	store.BuildParses(cfg)
+	store.SetIgnoreAthical(cfg.IgnoreAthical)
 	store.SetCfg(text, source)
 	store.ResetCrawlAt()
 	return store.TotalSites(), nil
@@ -305,6 +310,8 @@ func LoadSubscriptionCtx(ctx context.Context, source string) (store.SubResult, e
 		return store.SubResult{}, errInvalid
 	}
 	r := store.SubResult{Name: cfg.Name}
+	// 订阅根部的 ignoreAthical 与站源一起生效
+	store.SetIgnoreAthical(cfg.IgnoreAthical)
 	if len(cfg.Sites) > 0 {
 		store.BuildSites(cfg)
 		store.BuildParses(cfg)
@@ -361,6 +368,8 @@ func Restore() bool {
 	}
 	store.BuildSites(cfg)
 	store.BuildParses(cfg)
+	// 缓存里存的是配置原文，重启后开关同样要恢复
+	store.SetIgnoreAthical(cfg.IgnoreAthical)
 	return true
 }
 

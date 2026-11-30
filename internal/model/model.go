@@ -70,6 +70,8 @@ type RawConfig struct {
 	Spider  string     `json:"spider"`
 	Flags   []string   `json:"flags"`
 	Ads     []string   `json:"ads"`
+	// IgnoreAthical 订阅根部开关：true 时所有点播 CMS 都隐藏「伦理片」分类与条目。
+	IgnoreAthical bool `json:"ignoreAthical"`
 }
 
 // ============ 接口返回 JSON 结构（已把 "class" 预处理成 catList） ============
