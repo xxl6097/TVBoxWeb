@@ -29,6 +29,14 @@ import type {
   EpgResult
 } from '@/types'
 import { normalizeLiveUrl, hasCleanHint, markCleanFail, orderLiveUrls } from '@/utils/liveStream'
+import {
+  exitFullscreen,
+  isFullscreen,
+  onFullscreenChange,
+  toggleFullscreen,
+  tryLockLandscape,
+  tryUnlockOrientation
+} from '@/utils/fullscreen'
 
 const router = useRouter()
 const app = useAppStore()
@@ -67,6 +75,10 @@ const favKeys = computed(() => new Set(favs.value.map((c) => c.name + '|' + c.ur
 // ==================== 播放 ====================
 
 const videoEl = ref<HTMLVideoElement | null>(null)
+/** 直播页根节点：全屏 API 请求的是它（铺满整屏的 .live） */
+const liveEl = ref<HTMLElement | null>(null)
+const fsOn = ref(false)
+let offFsListener: (() => void) | null = null
 const playlist = ref<Channel[]>([])
 const idx = ref(0)
 const playing = ref(false)
@@ -628,6 +640,30 @@ function toggleMute(): void {
   app.showTip(v.muted ? '已静音' : '声音已开启')
 }
 
+function syncFs(): void {
+  fsOn.value = isFullscreen()
+}
+
+/**
+ * 全屏开关：让浏览器自己的地址栏 / 标签栏也收起来，只留画面。
+ * 页面本身已经 fixed 铺满视口，这一步是「真全屏」和「铺满内容区」的区别。
+ */
+async function toggleFs(): Promise<void> {
+  const res = await toggleFullscreen(liveEl.value)
+  if (res === 'on') {
+    fsOn.value = true
+    tryLockLandscape()
+    app.showTip('已进入全屏，按 Esc 或再点一次退出')
+  } else if (res === 'off') {
+    fsOn.value = false
+    tryUnlockOrientation()
+  } else if (res === 'unsupported') {
+    app.showTip('当前浏览器不支持页面全屏；iOS 可「添加到主屏幕」后全屏打开')
+  } else {
+    app.showTip('进入全屏失败，请检查浏览器的全屏权限')
+  }
+}
+
 // ==================== HUD ====================
 
 function pad2(n: number): string {
@@ -735,6 +771,13 @@ function onKey(e: KeyboardEvent): void {
   }
   if (e.metaKey || e.ctrlKey || e.altKey) return
 
+  // f：全屏 / 退出全屏（与播放页一致）。放在面板判断之前，面板开着也能切。
+  if (e.key === 'f' || e.key === 'F') {
+    e.preventDefault()
+    void toggleFs()
+    return
+  }
+
   // 测速 / 节目单面板打开时，键盘只负责关面板：别让数字键在面板背后偷偷换台
   if (speedOpen.value || epgOpen.value) {
     if (e.key === 'Escape') closePanels()
@@ -775,6 +818,12 @@ function onKey(e: KeyboardEvent): void {
     return
   }
   if (e.key === 'Escape') {
+    // 全屏时 Esc 通常被浏览器自己吃掉（直接退全屏），这里兜底一次：
+    // 别让「退出全屏」和「返回上一页」同时发生。
+    if (fsOn.value || isFullscreen()) {
+      void exitFullscreen()
+      return
+    }
     goBack()
   }
 }
@@ -1135,6 +1184,9 @@ function onVisibility(): void {
 onMounted(async () => {
   window.addEventListener('keydown', onKey)
   document.addEventListener('visibilitychange', onVisibility)
+  // 用 Esc / 手势退出全屏时按钮图标要跟着变，所以四个前缀事件都订阅
+  offFsListener = onFullscreenChange(syncFs)
+  syncFs()
 
   await boot()
   loadFavs()
@@ -1155,6 +1207,11 @@ onUnmounted(() => {
   playToken++
   window.removeEventListener('keydown', onKey)
   document.removeEventListener('visibilitychange', onVisibility)
+  if (offFsListener) {
+    offFsListener()
+    offFsListener = null
+  }
+  if (fsOn.value) void exitFullscreen()
   if (hudTimer) clearTimeout(hudTimer)
   if (numTimer) clearTimeout(numTimer)
   if (hintTimer) clearTimeout(hintTimer)
@@ -1172,7 +1229,7 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <div class="live">
+  <div ref="liveEl" class="live">
     <!-- 播放画面 -->
     <video
       ref="videoEl"
@@ -1258,23 +1315,41 @@ onUnmounted(() => {
       </div>
     </transition>
 
-    <!-- 静音开关 -->
-    <button
-      v-if="curName && !errMsg"
-      class="mute-btn"
-      :title="muted ? '开启声音' : '静音'"
-      @click.stop="toggleMute"
-    >
-      <svg v-if="!muted" viewBox="0 0 24 24" width="20" height="20" fill="none" aria-hidden="true">
-        <path d="M4 9v6h4l5 4V5L8 9H4z" fill="currentColor" />
-        <path d="M16.5 8.5a5 5 0 010 7M19 6a8.5 8.5 0 010 12" stroke="currentColor"
-          stroke-width="1.8" stroke-linecap="round" />
-      </svg>
-      <svg v-else viewBox="0 0 24 24" width="20" height="20" fill="none" aria-hidden="true">
-        <path d="M4 9v6h4l5 4V5L8 9H4z" fill="currentColor" />
-        <path d="M16 9l5 6M21 9l-5 6" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" />
-      </svg>
-    </button>
+    <!-- 右下角工具：静音 / 全屏 -->
+    <div class="corner-tools">
+      <button
+        v-if="curName && !errMsg"
+        class="round-btn"
+        :title="muted ? '开启声音' : '静音'"
+        :aria-label="muted ? '开启声音' : '静音'"
+        @click.stop="toggleMute"
+      >
+        <svg v-if="!muted" viewBox="0 0 24 24" width="20" height="20" fill="none" aria-hidden="true">
+          <path d="M4 9v6h4l5 4V5L8 9H4z" fill="currentColor" />
+          <path d="M16.5 8.5a5 5 0 010 7M19 6a8.5 8.5 0 010 12" stroke="currentColor"
+            stroke-width="1.8" stroke-linecap="round" />
+        </svg>
+        <svg v-else viewBox="0 0 24 24" width="20" height="20" fill="none" aria-hidden="true">
+          <path d="M4 9v6h4l5 4V5L8 9H4z" fill="currentColor" />
+          <path d="M16 9l5 6M21 9l-5 6" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" />
+        </svg>
+      </button>
+      <button
+        class="round-btn"
+        :title="fsOn ? '退出全屏 (F)' : '全屏 (F)'"
+        :aria-label="fsOn ? '退出全屏' : '全屏'"
+        @click.stop="toggleFs"
+      >
+        <svg v-if="!fsOn" viewBox="0 0 24 24" width="20" height="20" fill="none" aria-hidden="true">
+          <path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5" stroke="currentColor"
+            stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
+        </svg>
+        <svg v-else viewBox="0 0 24 24" width="20" height="20" fill="none" aria-hidden="true">
+          <path d="M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5" stroke="currentColor"
+            stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
+        </svg>
+      </button>
+    </div>
 
     <!-- 抽屉 -->
     <div v-if="drawer" class="drawer-scrim" @click="drawer = false"></div>
@@ -1868,12 +1943,17 @@ onUnmounted(() => {
   color: var(--lt-muted);
 }
 
-/* ===== 静音 ===== */
-.mute-btn {
+/* ===== 右下角工具：静音 / 全屏 ===== */
+.corner-tools {
   position: absolute;
   right: calc(22px + env(safe-area-inset-right, 0px));
   bottom: calc(24px + env(safe-area-inset-bottom, 0px));
   z-index: 10;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.round-btn {
   width: 40px;
   height: 40px;
   display: grid;
@@ -1886,8 +1966,14 @@ onUnmounted(() => {
   backdrop-filter: blur(14px);
   transition: background 0.16s;
 }
-.mute-btn:hover {
+.round-btn:hover {
   background: var(--lt-row-hover);
+}
+
+/* 原生全屏下再兜一层：部分内核里 :fullscreen 元素的尺寸不会自动铺满 */
+.live:fullscreen {
+  width: 100vw;
+  height: 100vh;
 }
 
 /* ===== 抽屉 ===== */
@@ -2577,10 +2663,19 @@ onUnmounted(() => {
   .ch-list {
     width: 100%;
   }
+  /* 窄屏右下角有「静音 + 全屏」两个按钮，HUD 不能铺满整行，
+     否则胶囊会压在按钮下面（按钮比 HUD 后渲染，会盖住节目名和进度线）。 */
   .hud {
-    width: calc(100% - 24px);
-    bottom: 18px;
+    left: 12px;
+    right: calc(96px + env(safe-area-inset-right, 0px));
+    bottom: calc(14px + env(safe-area-inset-bottom, 0px));
+    transform: none;
+    width: auto;
     padding: 10px 14px;
+  }
+  .hud-enter-from,
+  .hud-leave-to {
+    transform: translateY(12px);
   }
   .hud-num {
     min-width: 38px;
@@ -2597,9 +2692,12 @@ onUnmounted(() => {
   .numpad b {
     font-size: 20px;
   }
-  .mute-btn {
-    right: 14px;
-    bottom: 14px;
+  .corner-tools {
+    right: calc(14px + env(safe-area-inset-right, 0px));
+    bottom: calc(14px + env(safe-area-inset-bottom, 0px));
+    gap: 8px;
+  }
+  .round-btn {
     width: 36px;
     height: 36px;
   }

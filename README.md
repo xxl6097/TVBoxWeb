@@ -199,6 +199,33 @@ TVBoxWeb/
 
 ---
 
+## 🆕 v1.14.1 · 直播页新增全屏
+
+直播页本来就铺满视口（`position: fixed; inset: 0`），但浏览器自己的地址栏 / 标签栏还在。
+这次补上**原生全屏（Fullscreen API）**，把浏览器 UI 也收起来：
+
+- 右下角新增全屏按钮（静音右边），进入后变成「退出全屏」图标；**F** 键同样切换
+- 用 `document.fullscreenElement` 实时同步按钮状态，且同时监听
+  `fullscreenchange` / `webkitfullscreenchange` / `mozfullscreenchange` /
+  `MSFullscreenChange` —— 用 Esc、系统手势或 F11 退出时图标都能复位
+- **Esc 先退全屏，不会顺带返回上一页**：全屏时按 Esc 只退出全屏；不在全屏才走返回
+- 手机上进入全屏时尝试锁横屏（`screen.orientation.lock('landscape')`），退出时解锁；
+  桌面 / iOS 不支持就静默忽略
+- iOS Safari 对普通元素没有 Fullscreen API → 明确提示「iOS 可添加到主屏幕后全屏打开」，
+  不静默失败
+- 窄屏时 HUD 宽度给右下角两个按钮让位（`right: 96px`），换台胶囊不会再压住按钮
+- 新增 `web/src/utils/fullscreen.ts` 统一封装：标准 API + webkit / moz / ms 前缀、
+  返回 `'on' | 'off' | 'unsupported' | 'failed'` 四种结果、订阅与退订全屏事件
+
+**验证**：`npm run check:live` 扩到 109 项（新增 19 项全屏回归：按钮 / 状态同步 /
+F 键 / Esc 优先级 / 前缀兼容 / 不支持提示 / `:fullscreen` CSS 兜底），`vue-tsc --noEmit`
+与 `npm run build` 通过；浏览器里点按钮、按 F、按 Esc 三条路径都实测过，
+进入/退出全屏与图标/提示同步正常。
+
+---
+
+---
+
 ## 🆕 v1.14.0 · 直播页重做为鸿蒙版 SwiftTV 一体化 + 换用鸿蒙版应用图标
 
 **直播页：对齐鸿蒙版 `LivePage.ets`（对照 morangse/SwiftTV）**
