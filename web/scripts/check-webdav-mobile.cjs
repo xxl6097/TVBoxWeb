@@ -100,5 +100,17 @@ console.log('\n[6] 网盘页支持 ?continue= 自动续播')
     '命中记录后直接续播')
 }
 
+console.log('\n[7] 返回键不会被 ?continue= 再消费（用户报障：点返回又跳回播放页）')
+{
+  expect(/async function dropContinueParam/.test(wd), '有 dropContinueParam 清理一次性参数')
+  const mount = wd.slice(wd.indexOf('onMounted(async'), wd.indexOf('async function refreshData'))
+  const dropAt = mount.indexOf('dropContinueParam')
+  const playAt = mount.indexOf('continueWatch(h)')
+  expect(dropAt >= 0 && playAt >= 0 && dropAt < playAt, '先抹掉 ?continue= 再跳播放页')
+  expect(/await dropContinueParam\(\)/.test(mount), 'onMounted 里 await 清理完成再续播')
+  expect(/k !== 'continue'/.test(wd), '清理时跳过 continue 键、保留其它参数')
+  expect(/router\.replace\(\{ name: 'webdav'/.test(wd), '用 replace 改当前历史条目（不新增）')
+}
+
 console.log(failed === 0 ? '\n全部通过' : `\n${failed} 项失败`)
 process.exit(failed === 0 ? 0 : 1)

@@ -718,8 +718,11 @@ async function scrollToCurrent(): Promise<void> {
 }
 
 function goBack(): void {
-  if (window.history.length > 1) router.back()
-  else router.push('/')
+  // 同播放页：用 state.back 判断有没有上一页，避免直接打开直播页时
+  // history.length 把外部历史算进来、back() 反而退出应用
+  const back = (window.history.state as { back?: string } | null)?.back
+  if (typeof back === 'string' && back.length > 0) router.back()
+  else router.replace('/')
 }
 
 // ==================== 数字键换台 ====================

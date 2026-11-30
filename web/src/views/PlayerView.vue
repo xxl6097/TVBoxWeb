@@ -1465,7 +1465,11 @@ async function switchEpisode(delta: number) {
 
 function goBack() {
   savePos()
-  if (window.history.length > 1) {
+  // 判断「有没有上一页」用 Vue Router 记录的 state.back，而不是 history.length：
+  // 后者把进入应用之前的历史条目也算进来，直接打开播放页（分享链接 / 刷新）时
+  // 会误以为能返回，back() 直接退出应用或回到外部页面。
+  const back = (window.history.state as { back?: string } | null)?.back
+  if (typeof back === 'string' && back.length > 0) {
     router.back()
   } else {
     router.replace('/')

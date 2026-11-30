@@ -46,6 +46,10 @@ onMounted(async () => {
     const srcId = idx > 0 ? cont.slice(0, idx) : ''
     const vodName = idx > 0 ? cont.slice(idx + 1) : ''
     const h = wdHist.value.find((x) => x.srcId === srcId && x.vodName === vodName)
+    // 关键：先把 ?continue= 从当前历史条目里抹掉，再跳播放页。
+    // 否则从播放页点返回，会回到带参数的这一条 —— 本页面重新挂载又看到
+    // ?continue=，自动再跳一次播放页，表现就是「返回键失效、一直停在播放页」。
+    await dropContinueParam()
     if (h) {
       await continueWatch(h)
       return
@@ -275,6 +279,24 @@ async function playEp(vod: WebdavVod, idx: number) {
 }
 
 // ---------- 续播 ----------
+
+/**
+ * 把一次性的 ?continue= 从当前历史条目里替换掉（保留其它参数）。
+ * 必须在跳播放页之前调用：这是「返回键回到播放页」死循环的根因。
+ */
+async function dropContinueParam(): Promise<void> {
+  if (!('continue' in route.query)) return
+  const q: Record<string, any> = {}
+  for (const [k, v] of Object.entries(route.query)) {
+    if (k !== 'continue' && v !== undefined && v !== null) q[k] = v
+  }
+  try {
+    // replace 只改当前这条历史记录，不新增；同路由只换 query 不会重新挂载本组件
+    await router.replace({ name: 'webdav', query: q })
+  } catch {
+    /* 替换失败也不影响续播本身 */
+  }
+}
 
 async function continueWatch(h: WdHistory) {
   const src = sources.value.find((s) => s.id === h.srcId)
