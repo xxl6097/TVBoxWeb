@@ -1194,7 +1194,9 @@ onMounted(async () => {
   if (root.value) autoPlay()
 
   if (allChannels.value.length > 0) {
-    hint.value = '点画面打开频道列表 · ← → 换台'
+    // 手机没有实体键盘，别提示 ←→ 换台
+    const narrow = window.innerWidth <= 720
+    hint.value = narrow ? '点画面打开频道列表' : '点画面打开频道列表 · ← → 换台'
     hintTimer = window.setTimeout(() => {
       hint.value = ''
       hintTimer = 0
@@ -1481,7 +1483,7 @@ onUnmounted(() => {
                 <span class="ch-ph">{{ ch.name.slice(0, 1) }}</span>
                 <img v-if="ch.logo" :src="ch.logo" alt="" loading="lazy" />
               </span>
-              <span class="ch-main">
+              <span class="ch-main" :title="ch.name + (epgLine(ch.name) ? ' · ' + epgLine(ch.name) : '')">
                 <span class="ch-name">{{ ch.name }}</span>
                 <span v-if="epgLine(ch.name)" class="ch-epg">{{ epgLine(ch.name) }}</span>
               </span>
@@ -2246,6 +2248,13 @@ onUnmounted(() => {
 .ch.cur .ch-lines {
   color: rgba(10, 13, 19, 0.55);
 }
+/* 当前行是瓷器白底，星标不能再沿用浅色令牌（否则白底白星看不见） */
+.ch.cur .ch-fav {
+  color: rgba(10, 13, 19, 0.4);
+}
+.ch.cur .ch-fav.on {
+  color: #1f7a4d;
+}
 .ch.dead {
   color: var(--lt-danger);
 }
@@ -2646,10 +2655,67 @@ onUnmounted(() => {
 
 /* ===== 窄屏（手机竖屏）===== */
 @media (max-width: 720px) {
+  /* 手机竖屏：抽屉只占左侧 64%（与鸿蒙版 SidebarPortrait 的 64% 一致），
+     右边留出正在播的画面。整屏铺满时看不见画面，也没有空白处可以点着收起，
+     只能去找右上角的 ✕，手机上很难受；现在点右侧画面 / 遮罩就能收起。
+     下限 240px 保证 320px 小屏台名还能读，上限 360px 避免大屏上抽屉太宽。 */
   .drawer {
-    width: 100%;
-    border-radius: 0;
-    padding: 14px;
+    width: clamp(240px, 64%, 360px);
+    border-radius: 0 var(--lt-panel-radius) var(--lt-panel-radius) 0;
+    padding: 12px;
+    padding-left: calc(12px + env(safe-area-inset-left, 0px));
+  }
+  /* 顶栏要同时放「标题 + 返回 + 关闭」；台名在列表里已经高亮，这里让出宽度，
+     否则「1/1244 · 台名」会把两个按钮挤走 */
+  .d-current {
+    display: none;
+  }
+  .d-head {
+    min-height: 26px;
+  }
+  .d-title {
+    font-size: 17px;
+  }
+  .tool-btn {
+    height: 30px;
+    padding: 0 10px;
+    font-size: 12px;
+  }
+  .d-search input {
+    height: 34px;
+  }
+  .chip {
+    height: 28px;
+    padding: 0 10px;
+    font-size: 12px;
+  }
+  .chip.sm {
+    height: 24px;
+  }
+  /* 频道行压紧：手机没有数字键换台，序号省掉，台标/星标缩小，宽度让给台名 */
+  .ch {
+    height: 46px;
+    gap: 6px;
+    padding: 0 6px;
+  }
+  .ch-idx,
+  .ch-lines {
+    display: none;
+  }
+  .ch-logo {
+    width: 38px;
+    height: 24px;
+  }
+  .ch-name {
+    font-size: 13px;
+  }
+  .ch-epg {
+    font-size: 9px;
+  }
+  .ch-fav {
+    width: 28px;
+    height: 28px;
+    font-size: 14px;
   }
   .tree {
     display: none;
@@ -2683,6 +2749,9 @@ onUnmounted(() => {
   }
   .hud-name {
     font-size: 16px;
+  }
+  .hud-epg {
+    font-size: 11px;
   }
   .numpad {
     top: 16px;

@@ -147,7 +147,17 @@ console.log('\n[自适应] 手机竖屏改单栏')
 const narrowIdx = css.indexOf('@media (max-width: 720px)')
 check(narrowIdx > 0, '存在 720px 窄屏断点')
 const narrow = narrowIdx >= 0 ? css.slice(narrowIdx) : ''
-check(/\.drawer\s*\{[^}]*width:\s*100%/.test(narrow), '窄屏抽屉占满宽度')
+check(
+  /\.drawer\s*\{[^}]*width:\s*clamp\(240px,\s*64%,\s*360px\)/.test(narrow),
+  '窄屏抽屉只占左侧 64%（留出画面，点右侧即可收起）'
+)
+check(!/\.drawer\s*\{[^}]*width:\s*100%/.test(narrow), '窄屏抽屉不再整屏铺满')
+check(/\.ch-idx,\s*\n?\s*\.ch-lines\s*\{[^}]*display:\s*none/.test(narrow), '窄屏频道行省掉序号/线路数，宽度让给台名')
+check(/\.d-current\s*\{[^}]*display:\s*none/.test(narrow), '窄屏顶栏让出「当前台名」，保证返回/关闭不被挤走')
+check(
+  /\.ch\.cur \.ch-fav\s*\{[^}]*color:\s*rgba\(10, 13, 19/.test(css),
+  '当前行是白底，星标必须换成深色（浅色令牌在白底上看不见）'
+)
 check(/\.tree\s*\{[^}]*display:\s*none/.test(narrow), '窄屏隐藏分组树')
 check(/\.chips-wrap\s*\{[^}]*display:\s*block/.test(narrow), '窄屏改用横向分组胶囊')
 check(/\.d-body\s*\{[^}]*flex-direction:\s*column/.test(narrow), '窄屏抽屉单栏')
