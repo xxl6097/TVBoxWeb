@@ -10,6 +10,9 @@ export interface QLevel {
 
 export const AUTO = 0
 export const TOP = 9999
+// 流畅模式：一个大于 480 的哨兵，pickByCap 会选到 480P 或更低。
+// 不能直接用 480，否则面板里「流畅」和具体的 480P 档位会同时高亮。
+export const SMOOTH = 481
 
 export function labelOf(h: number, bps: number): string {
   if (h >= 2160) return '4K'

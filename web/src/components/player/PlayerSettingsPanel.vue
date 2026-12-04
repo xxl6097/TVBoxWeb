@@ -3,7 +3,7 @@
 // 桌面端是居中浮层，移动端是底部弹出式 sheet，两套结构共用同一份选项数据，
 // 从 PlayerView.vue 抽出以消除模板里几乎完全重复的两段。
 import type { QLevel } from '@/utils/quality'
-import { AUTO, TOP, labelOfLevel } from '@/utils/quality'
+import { AUTO, TOP, SMOOTH, labelOfLevel } from '@/utils/quality'
 import { computed } from 'vue'
 import type { SubtitleTrack } from '@/composables/usePlayerSubtitles'
 
@@ -107,15 +107,16 @@ function delayLabel(d: number) {
       <div class="q-chips">
         <span class="chip" :class="{ active: props.qCap === AUTO }" @click="emit('choose-level', AUTO)">自动</span>
         <span class="chip" :class="{ active: props.qCap >= TOP }" @click="emit('choose-level', TOP)">原画</span>
+        <span class="chip" :class="{ active: props.qCap === SMOOTH }" @click="emit('choose-level', SMOOTH)">流畅</span>
         <span
           v-for="(lv, i) in props.levels"
           :key="i"
           class="chip"
-          :class="{ active: props.qCap > 0 && props.qCap < TOP && props.levelIdx === i }"
+          :class="{ active: props.qCap !== SMOOTH && props.qCap > 0 && props.qCap < TOP && props.levelIdx === i }"
           @click="emit('choose-level', levelCap(lv))"
         >{{ labelOfLevel(lv) }}</span>
       </div>
-      <div v-if="!props.levels.length" class="q-hint">源只提供这一档清晰度。</div>
+      <div v-if="!props.levels.length" class="q-hint">{{ props.isLive ? '当前直播源只有一档清晰度。' : '当前源是单文件 / 单清晰度，无法切换画质；网络差时建议换一个源。' }}</div>
 
       <template v-if="props.isLive && props.lines.length > 1">
         <div class="q-section">线路</div>
@@ -273,13 +274,18 @@ function delayLabel(d: number) {
       <div class="m-q-chips">
         <span class="chip" :class="{ active: props.qCap === AUTO }" @click="emit('choose-level', AUTO)">自动</span>
         <span class="chip" :class="{ active: props.qCap >= TOP }" @click="emit('choose-level', TOP)">原画</span>
+        <span class="chip" :class="{ active: props.qCap === SMOOTH }" @click="emit('choose-level', SMOOTH)">流畅</span>
         <span
           v-for="(lv, i) in props.levels"
           :key="i"
           class="chip"
-          :class="{ active: props.qCap > 0 && props.qCap < TOP && props.levelIdx === i }"
+          :class="{ active: props.qCap !== SMOOTH && props.qCap > 0 && props.qCap < TOP && props.levelIdx === i }"
           @click="emit('choose-level', levelCap(lv))"
         >{{ labelOfLevel(lv) }}</span>
+      </div>
+
+      <div v-if="!props.levels.length" class="q-hint">
+        {{ props.isLive ? '当前直播源只有一档清晰度。' : '当前源是单文件 / 单清晰度，无法切换画质；网络差时建议换一个源。' }}
       </div>
 
       <template v-if="props.isLive && props.lines.length > 1">

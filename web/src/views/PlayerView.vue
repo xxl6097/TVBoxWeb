@@ -5,7 +5,7 @@ import { api, proxied, remuxed, humanizeApiError, imgUrl } from '@/api'
 import { useAppStore } from '@/stores/app'
 import { usePlayerStore } from '@/stores/player'
 import { fmtMs } from '@/utils/format'
-import { fromHlsLevels, labelOfLevel, labelOf, AUTO, TOP, QLevel } from '@/utils/quality'
+import { fromHlsLevels, labelOfLevel, labelOf, AUTO, TOP, SMOOTH, QLevel } from '@/utils/quality'
 import { usePlayerSubtitles } from '@/composables/usePlayerSubtitles'
 import { usePlayerGestures } from '@/composables/usePlayerGestures'
 import { findSidecarSub, dirOf } from '@/utils/webdavSub'
@@ -87,6 +87,8 @@ let sidecarToken = 0
 const videoEl = ref<HTMLVideoElement>()
 let hls: any | null = null
 let hlsRecover = 0 // hls fatal 错误恢复次数，避免 seek/网络抖动直接判死
+let stallTimer = 0 // 卡顿后延迟自动降档
+let lastDownTipAt = 0
 
 const title = ref((route.query.title as string) || '')
 const epLabel = ref('')
@@ -882,9 +884,11 @@ function bindVideoEvents(vid: HTMLVideoElement) {
   }
   vid.onwaiting = () => {
     buffering.value = true
+    armStallDowngrade()
   }
   vid.onplaying = () => {
     buffering.value = false
+    clearStallTimer()
     playing.value = true
     hlsRecover = 0
     syncMediaSessionState()
@@ -893,11 +897,13 @@ function bindVideoEvents(vid: HTMLVideoElement) {
   vid.onpause = () => {
     playing.value = false
     buffering.value = false
+    clearStallTimer()
     syncMediaSessionState()
     releaseWakeLock()
   }
   vid.onended = () => {
     playing.value = false
+    clearStallTimer()
     syncMediaSessionState()
     releaseWakeLock()
     if (player.hasNext && !isLive && autoPlayNext.value) {
@@ -1016,6 +1022,53 @@ function onPlayError(errKind?: string) {
   showOsd.value = true
 }
 
+function clearStallTimer() {
+  if (stallTimer) {
+    clearTimeout(stallTimer)
+    stallTimer = 0
+  }
+}
+
+/**
+ * 播放卡住时给网络一点时间自愈；持续 6 秒仍未恢复，就在自动/流畅模式下
+ * 主动降一档。手动锁定具体清晰度时不擅自改用户选择，只提示可以切「流畅」。
+ */
+function armStallDowngrade() {
+  if (isLive || levels.value.length <= 1) return
+  if (stallTimer) return
+  stallTimer = window.setTimeout(() => {
+    stallTimer = 0
+    if (!buffering.value || !hls) return
+    const tipOnce = (msg: string) => {
+      if (Date.now() - lastDownTipAt < 15000) return
+      lastDownTipAt = Date.now()
+      app.showTip(msg)
+    }
+    if (qCap > 0 && qCap !== SMOOTH) {
+      tipOnce('网络较慢，可在播放设置切到「流畅」')
+      return
+    }
+    const cur = hls.loadLevel >= 0
+      ? hls.loadLevel
+      : (hls.currentLevel >= 0 ? hls.currentLevel : liveLevelIdx)
+    if (cur <= 0) {
+      tipOnce('当前已是最低清晰度，网络仍慢，建议换源')
+      return
+    }
+    if (qCap === SMOOTH) {
+      // 流畅模式是手动锁档，nextLevel 可能被 currentLevel 覆盖；
+      // 这里直接锁到更低一档，代价是重载一次当前分片。
+      hls.currentLevel = Math.max(0, cur - 1)
+      levelIdx = hls.currentLevel
+      syncQLabel()
+    } else {
+      // 自动模式：只影响接下来的分片，不清空缓冲区，ABR 之后仍可升回去。
+      hls.nextLevel = cur - 1
+    }
+    tipOnce('网络较慢，已自动降低清晰度')
+  }, 6000)
+}
+
 function applyInitialLevel() {
   if (!hls || !levels.value.length) return
   if (qCap > 0) {
@@ -1061,6 +1114,11 @@ function pickByCap(cap: number, lv: QLevel[]): number {
  * 「自动」这层语义放到 title 里。
  */
 function syncQLabel() {
+  if (qCap === SMOOTH) {
+    qLabel.value = '流畅'
+    qTitle.value = '当前画质：流畅模式（优先 480P 及以下）'
+    return
+  }
   // 手动选了档位：优先按真实档位表取名，取不到（单码率源/非 HLS）
   // 就按用户选的分辨率直接显示。这条要在「只有一个档位」判断之前 ——
   // 否则单码率源上用户选了「原画」，按钮还固执地显示「自动」。
@@ -1815,6 +1873,7 @@ function destroyPlayer() {
   if (flashTimer) { clearTimeout(flashTimer); flashTimer = 0 }
   if (osdTimer) { clearTimeout(osdTimer); osdTimer = 0 }
   if (volTimer) { clearTimeout(volTimer); volTimer = 0 }
+  clearStallTimer()
   cancelAutoplay()
   playFlash.value = ''
 }

@@ -13,7 +13,8 @@
     "check:mobile": "node scripts/check-mobile.cjs",
     "check:live": "node scripts/check-live-ui.cjs",
     "check:tv": "node scripts/check-tv-mode.cjs",
-    "check:search-stream": "node scripts/check-search-stream.cjs"
+    "check:search-stream": "node scripts/check-search-stream.cjs",
+    "check:quality": "node scripts/check-quality.cjs"
   },
   "dependencies": {
     "@element-plus/icons-vue": "^2.3.1",

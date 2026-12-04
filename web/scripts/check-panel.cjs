@@ -51,7 +51,7 @@ function loadSFC(file) {
     `const { ${renderNames.map((n) => `${n}: _${n}`).join(', ')} } = __VUE__;\n` +
     `const { ${apiNames.join(', ')} } = __VUE__;\n` +
     // 被测组件从 @/utils/quality 引入的三个常量
-    `const AUTO = 0, TOP = 100000, labelOfLevel = (lv) => (lv.height ? lv.height + 'P' : '原画');\n`
+    `const AUTO = 0, TOP = 100000, SMOOTH = 481, labelOfLevel = (lv) => (lv.height ? lv.height + 'P' : '原画');\n`
   const js = esbuild.transformSync(prelude + src, { loader: 'ts', format: 'cjs' }).code
   const mod = { exports: {} }
   new Function('module', 'exports', 'require', '__VUE__', js)(mod, mod.exports, require, V)
