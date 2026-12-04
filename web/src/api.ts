@@ -462,3 +462,19 @@ export function proxied(rawUrl: string, auth?: string): string {
   // 视频分片由浏览器直接加载，无法带自定义头，令牌走 query（后端会透传到 m3u8 内部地址）
   return withToken(withAuth)
 }
+
+/**
+ * 海报/台标走同源代理：
+ * 解决 HTTPS 页面加载 http 海报被混合内容拦截、图床防盗链，以及 SW 离线缓存。
+ * 图片请求会带同源 Cookie；旧式访问口令则通过 query 传递。
+ */
+export function imgUrl(rawUrl: string): string {
+  if (!rawUrl) return ''
+  if (/^(data:|blob:)/i.test(rawUrl)) return rawUrl
+  // 站内绝对路径不用再套代理；协议相对地址（//cdn...）仍按外链处理
+  if (rawUrl.startsWith('/') && !rawUrl.startsWith('//')) return rawUrl
+  let u = `/api/img?url=${encodeURIComponent(rawUrl)}`
+  const t = getAuthToken()
+  if (t) u += `&token=${encodeURIComponent(t)}`
+  return u
+}

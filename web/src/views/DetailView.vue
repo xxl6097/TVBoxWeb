@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ref, computed, nextTick, onMounted } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { api, humanizeApiError } from '@/api'
+import { api, humanizeApiError, imgUrl } from '@/api'
 import { useAppStore } from '@/stores/app'
 import { usePlayerStore } from '@/stores/player'
 import { splitLines } from '@/utils/lines'
@@ -264,7 +264,7 @@ function resumePlay() {
     <div v-else-if="vod" class="detail">
       <div class="left">
         <div class="poster">
-          <img v-if="!posterFailed && vod.pic" :src="vod.pic" :alt="vod.name" @error="posterFailed = true" />
+          <img v-if="!posterFailed && vod.pic" :src="imgUrl(vod.pic)" :alt="vod.name" @error="posterFailed = true" />
           <div v-else class="ph">
             <span class="ph-char">{{ vod.name ? vod.name[0] : '影' }}</span>
             <span class="ph-name">{{ vod.name }}</span>

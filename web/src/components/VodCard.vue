@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { ref, computed } from 'vue'
+import { imgUrl } from '@/api'
 import type { Vod } from '@/types'
 
 const props = defineProps<{
@@ -30,7 +31,7 @@ const firstChar = computed(() => (props.vod.name ? props.vod.name.trim()[0] || '
     @keydown.space.prevent="emit('click', vod)"
   >
     <div class="poster">
-      <img v-if="!failed && vod.pic" :src="vod.pic" :alt="vod.name" loading="lazy" @error="onErr" />
+      <img v-if="!failed && vod.pic" :src="imgUrl(vod.pic)" :alt="vod.name" loading="lazy" @error="onErr" />
       <div v-else class="placeholder">
         <span class="ph-char">{{ firstChar }}</span>
         <span class="ph-name">{{ vod.name }}</span>

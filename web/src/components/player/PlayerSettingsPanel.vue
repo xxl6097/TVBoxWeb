@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// 播放设置面板：画质 / 直播线路 / 外挂字幕 / 画面比例 / 跳过片头片尾。
+// 播放设置面板：画质 / 直播线路 / 音轨 / 外挂字幕 / 画面比例 / 跳过片头片尾 / 睡眠定时。
 // 桌面端是居中浮层，移动端是底部弹出式 sheet，两套结构共用同一份选项数据，
 // 从 PlayerView.vue 抽出以消除模板里几乎完全重复的两段。
 import type { QLevel } from '@/utils/quality'
@@ -27,6 +27,12 @@ const props = withDefaults(defineProps<{
   subTracks?: SubtitleTrack[]
   /** 当前激活的内嵌轨道下标，-1 表示关闭 */
   subTrackIdx?: number
+  /** HLS 多音轨 */
+  audioTracks?: { id: number; name: string }[]
+  audioTrackId?: number
+  /** 睡眠定时：选择值（分钟，0=关闭）与剩余秒数 */
+  sleepMinutes?: number
+  sleepLeftSec?: number
   scaleNames: string[]
   scaleMode: number
   introSkipSec: number
@@ -39,6 +45,10 @@ const props = withDefaults(defineProps<{
 }>(), {
   subTracks: () => [],
   subTrackIdx: -1,
+  audioTracks: () => [],
+  audioTrackId: -1,
+  sleepMinutes: 0,
+  sleepLeftSec: 0,
   skipOwn: false,
   globalIntroSkip: 0,
   globalOutroSkip: 0
@@ -52,6 +62,8 @@ const emit = defineEmits<{
   (e: 'sub-url'): void
   (e: 'remove-sub'): void
   (e: 'choose-sub-track', idx: number): void
+  (e: 'choose-audio', idx: number): void
+  (e: 'sleep-timer', minutes: number): void
   (e: 'sub-delay', ms: number): void
   (e: 'sub-size', px: number): void
   (e: 'scale', i: number): void
@@ -63,7 +75,8 @@ const emit = defineEmits<{
 }>()
 
 const SKIP_PRESETS = [0, 15, 30, 60, 90]
-const SUB_DELAYS = [-500, 0, 500]
+const SLEEP_PRESETS = [0, 15, 30, 60, 90]
+const SUB_DELAYS = [-500, -100, 0, 100, 500]
 const SUB_SIZES = [16, 20, 26, 32]
 
 // 模板里所有内嵌轨道相关的地方都走这里，保证永远不会是 undefined。
@@ -116,6 +129,33 @@ function delayLabel(d: number) {
           >线路 {{ i + 1 }}</span>
         </div>
       </template>
+
+      <template v-if="props.audioTracks.length > 1">
+        <div class="q-section">音轨</div>
+        <div class="q-chips">
+          <span
+            v-for="(t, i) in props.audioTracks"
+            :key="'at' + t.id"
+            class="chip"
+            :class="{ active: props.audioTrackId === i }"
+            @click="emit('choose-audio', i)"
+          >{{ t.name || '音轨 ' + (i + 1) }}</span>
+        </div>
+      </template>
+
+      <div class="q-section">睡眠定时</div>
+      <div class="q-chips">
+        <span
+          v-for="m in SLEEP_PRESETS"
+          :key="'sl' + m"
+          class="chip"
+          :class="{ active: props.sleepMinutes === m }"
+          @click="emit('sleep-timer', m)"
+        >{{ m === 0 ? '关闭' : m + ' 分钟' }}</span>
+        <span v-if="props.sleepLeftSec > 0" class="q-hint" style="margin:0 0 0 4px">
+          剩余 {{ Math.ceil(props.sleepLeftSec / 60) }} 分钟
+        </span>
+      </div>
 
       <!-- 内嵌字幕轨道：只有 m3u8 源可能带多语言字幕。
            这段功能（usePlayerSubtitles 的 subtitles/switchSubtitle）之前
@@ -254,6 +294,33 @@ function delayLabel(d: number) {
           >线路 {{ i + 1 }}</span>
         </div>
       </template>
+
+      <template v-if="props.audioTracks.length > 1">
+        <div class="m-q-section">音轨</div>
+        <div class="m-q-chips">
+          <span
+            v-for="(t, i) in props.audioTracks"
+            :key="'mat' + t.id"
+            class="chip"
+            :class="{ active: props.audioTrackId === i }"
+            @click="emit('choose-audio', i)"
+          >{{ t.name || '音轨 ' + (i + 1) }}</span>
+        </div>
+      </template>
+
+      <div class="m-q-section">睡眠定时</div>
+      <div class="m-q-chips">
+        <span
+          v-for="m in SLEEP_PRESETS"
+          :key="'msl' + m"
+          class="chip"
+          :class="{ active: props.sleepMinutes === m }"
+          @click="emit('sleep-timer', m)"
+        >{{ m === 0 ? '关闭' : m + ' 分钟' }}</span>
+        <span v-if="props.sleepLeftSec > 0" class="q-hint" style="margin:0 0 0 4px">
+          剩余 {{ Math.ceil(props.sleepLeftSec / 60) }} 分钟
+        </span>
+      </div>
 
       <div class="m-q-section">跳过片头 / 片尾 · 本剧</div>
       <div class="skip-row">

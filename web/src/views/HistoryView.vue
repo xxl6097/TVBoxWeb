@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ref, computed, onMounted } from 'vue'
 import { useRouter } from 'vue-router'
-import { api, humanizeApiError } from '@/api'
+import { api, humanizeApiError, imgUrl } from '@/api'
 import { useAppStore } from '@/stores/app'
 import type { HistItem } from '@/types'
 import TopBar from '@/components/TopBar.vue'
@@ -219,7 +219,7 @@ function clearAll() {
           @click="open(h)"
         >
           <div class="thumb">
-            <img v-if="h.pic" :src="h.pic" :alt="h.name" loading="lazy" />
+            <img v-if="h.pic" :src="imgUrl(h.pic)" :alt="h.name" loading="lazy" />
             <span v-else class="thumb-ph" aria-hidden="true">🎬</span>
             <div v-if="isDead(h)" class="dead-badge">源已失效</div>
           </div>

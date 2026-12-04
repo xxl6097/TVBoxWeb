@@ -16,9 +16,9 @@
  * 播放核心从 PlayerView 的直播分支精简内嵌（hls.js + /api/proxy + 探活换线换台）：
  * 直播不解析、不续播、不倍速，探活通过后再起播，坏线路自己换、坏频道自动跳。
  */
-import { ref, computed, onMounted, onUnmounted, nextTick } from 'vue'
+import { ref, computed, onMounted, onUnmounted, nextTick, watch } from 'vue'
 import { useRouter } from 'vue-router'
-import { api, proxied, humanizeApiError } from '@/api'
+import { api, proxied, humanizeApiError, imgUrl } from '@/api'
 import { useAppStore } from '@/stores/app'
 import type {
   LiveDir,
@@ -222,6 +222,71 @@ const channels = computed<Channel[]>(() => {
 })
 
 const chCount = computed(() => channels.value.length)
+
+// ===== 频道列表窗口化 =====
+// 频道行是固定高度（桌面 48 / 手机 46），所以只渲染可视区上下几屏的行；
+// 上千个频道时 DOM 节点数保持恒定，抽屉滚动不会越来越卡。
+const chListEl = ref<HTMLElement | null>(null)
+const chScrollTop = ref(0)
+const chViewH = ref(800)
+const chRowH = ref(48)
+const CH_OVERSCAN = 8
+
+function measureChList() {
+  const el = chListEl.value
+  if (!el) return
+  chViewH.value = el.clientHeight || 800
+  chRowH.value = window.innerWidth <= 640 ? 46 : 48
+  chScrollTop.value = el.scrollTop
+}
+
+function onChScroll() {
+  const el = chListEl.value
+  if (!el) return
+  chScrollTop.value = el.scrollTop
+  chViewH.value = el.clientHeight || chViewH.value
+  chRowH.value = window.innerWidth <= 640 ? 46 : 48
+}
+
+const chStart = computed(() =>
+  Math.max(0, Math.floor(chScrollTop.value / chRowH.value) - CH_OVERSCAN)
+)
+const chEnd = computed(() =>
+  Math.min(
+    chCount.value,
+    chStart.value + Math.ceil(chViewH.value / chRowH.value) + CH_OVERSCAN * 2
+  )
+)
+const visibleChannels = computed(() => {
+  const start = chStart.value
+  return channels.value.slice(start, chEnd.value).map((ch, i) => ({ ch, index: start + i }))
+})
+
+// 频道数量变化（刷新源/收藏增减）时把过大的 scrollTop 收回到内容底部，
+// 否则窗口会算到列表末尾之外，渲染不出任何行。
+watch(chCount, (n) => {
+  const max = Math.max(0, n * chRowH.value - chViewH.value)
+  if (chScrollTop.value > max) {
+    chScrollTop.value = max
+    nextTick(() => {
+      if (chListEl.value) chListEl.value.scrollTop = max
+    })
+  }
+})
+
+// 切分组 / 搜索后回到顶部并重新测量。
+// 不监听 channels 本身：收藏/取消收藏也会让 channels 变化，
+// 那样在收藏视图里点一下星标就会把列表弹回顶部。
+watch(
+  () => `${selFav.value}|${sel1.value}|${sel2.value}|${sel3.value}|${kw.value.trim()}`,
+  () => {
+    chScrollTop.value = 0
+    nextTick(() => {
+      if (chListEl.value) chListEl.value.scrollTop = 0
+      if (drawer.value) measureChList()
+    })
+  }
+)
 
 function crumb(): string {
   if (selFav.value) return '我的收藏'
@@ -710,13 +775,24 @@ function showHud(): void {
 
 function toggleDrawer(): void {
   drawer.value = !drawer.value
-  if (drawer.value) scrollToCurrent()
+  if (drawer.value) {
+    nextTick(async () => {
+      measureChList()
+      await scrollToCurrent()
+    })
+  }
 }
 
 async function scrollToCurrent(): Promise<void> {
   await nextTick()
-  const el = drawerEl.value?.querySelector('.ch.cur')
-  el?.scrollIntoView({ block: 'center' })
+  const el = chListEl.value
+  if (!el) return
+  measureChList()
+  // 当前台可能不在当前分组里；找不到就保持顶部
+  const idx = channels.value.findIndex((c) => c.name === curName.value)
+  if (idx < 0) return
+  el.scrollTop = Math.max(0, idx * chRowH.value - el.clientHeight / 2 + chRowH.value / 2)
+  chScrollTop.value = el.scrollTop
 }
 
 function goBack(): void {
@@ -1186,8 +1262,13 @@ function onVisibility(): void {
   }
 }
 
+function onWindowResize() {
+  if (drawer.value) measureChList()
+}
+
 onMounted(async () => {
   window.addEventListener('keydown', onKey)
+  window.addEventListener('resize', onWindowResize)
   document.addEventListener('visibilitychange', onVisibility)
   // 用 Esc / 手势退出全屏时按钮图标要跟着变，所以四个前缀事件都订阅
   offFsListener = onFullscreenChange(syncFs)
@@ -1213,6 +1294,7 @@ onUnmounted(() => {
   closed = true
   playToken++
   window.removeEventListener('keydown', onKey)
+  window.removeEventListener('resize', onWindowResize)
   document.removeEventListener('visibilitychange', onVisibility)
   if (offFsListener) {
     offFsListener()
@@ -1464,7 +1546,7 @@ onUnmounted(() => {
           </div>
 
           <!-- 频道列表（纵向行） -->
-          <div class="ch-list">
+          <div ref="chListEl" class="ch-list" @scroll.passive="onChScroll">
             <div v-if="chCount === 0" class="ch-empty">
               {{
                 selFav && !kw.trim()
@@ -1474,36 +1556,38 @@ onUnmounted(() => {
                     : '这个分组没有频道'
               }}
             </div>
-            <div
-              v-for="(ch, i) in channels"
-              v-else
-              :key="ch.name + ch.url"
-              class="ch"
-              :class="{ cur: ch.name === curName, dead: isDead(ch) }"
-              role="button"
-              tabindex="0"
-              @click="tapChannel(ch)"
-              @keydown.enter="tapChannel(ch)"
-            >
-              <span class="ch-idx">{{ i + 1 }}</span>
-              <span class="ch-logo">
-                <span class="ch-ph">{{ ch.name.slice(0, 1) }}</span>
-                <img v-if="ch.logo" :src="ch.logo" alt="" loading="lazy" />
-              </span>
-              <span class="ch-main" :title="ch.name + (epgLine(ch.name) ? ' · ' + epgLine(ch.name) : '')">
-                <span class="ch-name">{{ ch.name }}</span>
-                <span v-if="epgLine(ch.name)" class="ch-epg">{{ epgLine(ch.name) }}</span>
-              </span>
-              <span v-if="ch.urls && ch.urls.length > 1" class="ch-lines">{{ ch.urls.length }} 线</span>
-              <button
-                class="ch-fav"
-                :class="{ on: isFav(ch) }"
-                :title="isFav(ch) ? '取消收藏' : '收藏频道'"
-                @click.stop="toggleFav(ch)"
+            <div v-else class="ch-spacer" :style="{ height: chCount * chRowH + 'px' }">
+              <div
+                v-for="v in visibleChannels"
+                :key="v.ch.name + v.ch.url"
+                class="ch"
+                :style="{ top: v.index * chRowH + 'px' }"
+                :class="{ cur: v.ch.name === curName, dead: isDead(v.ch) }"
+                role="button"
+                tabindex="0"
+                @click="tapChannel(v.ch)"
+                @keydown.enter="tapChannel(v.ch)"
               >
-                {{ isFav(ch) ? '★' : '☆' }}
-              </button>
-              <span v-if="ch.name === curName" class="ch-dot">●</span>
+                <span class="ch-idx">{{ v.index + 1 }}</span>
+                <span class="ch-logo">
+                  <span class="ch-ph">{{ v.ch.name.slice(0, 1) }}</span>
+                  <img v-if="v.ch.logo" :src="imgUrl(v.ch.logo)" alt="" loading="lazy" />
+                </span>
+                <span class="ch-main" :title="v.ch.name + (epgLine(v.ch.name) ? ' · ' + epgLine(v.ch.name) : '')">
+                  <span class="ch-name">{{ v.ch.name }}</span>
+                  <span v-if="epgLine(v.ch.name)" class="ch-epg">{{ epgLine(v.ch.name) }}</span>
+                </span>
+                <span v-if="v.ch.urls && v.ch.urls.length > 1" class="ch-lines">{{ v.ch.urls.length }} 线</span>
+                <button
+                  class="ch-fav"
+                  :class="{ on: isFav(v.ch) }"
+                  :title="isFav(v.ch) ? '取消收藏' : '收藏频道'"
+                  @click.stop="toggleFav(v.ch)"
+                >
+                  {{ isFav(v.ch) ? '★' : '☆' }}
+                </button>
+                <span v-if="v.ch.name === curName" class="ch-dot">●</span>
+              </div>
             </div>
           </div>
         </div>
@@ -2228,7 +2312,14 @@ onUnmounted(() => {
   overflow-y: auto;
   padding-right: 2px;
 }
+.ch-spacer {
+  position: relative;
+  width: 100%;
+}
 .ch {
+  position: absolute;
+  left: 0;
+  right: 0;
   display: flex;
   align-items: center;
   gap: 8px;
@@ -2237,7 +2328,7 @@ onUnmounted(() => {
   border-radius: var(--lt-row-radius);
   cursor: pointer;
   transition: background 0.16s ease-out;
-  /* 上千频道时跳过屏外行的布局/绘制；真正的窗口化列表仍值得后续补上 */
+  /* 窗口化后只渲染可视区附近的行；content-visibility 仍能帮上首帧 */
   content-visibility: auto;
   contain-intrinsic-size: auto 48px;
 }
