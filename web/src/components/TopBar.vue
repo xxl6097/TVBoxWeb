@@ -23,6 +23,15 @@ const navs = [
   { name: 'settings', label: '设置', path: '/settings' }
 ]
 
+// 移动端底部 Tab：只放最高频的 5 个入口，完整导航仍可通过汉堡菜单进入。
+const tabs = [
+  { label: '首页', path: '/', match: ['/'], icon: 'M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z M9 22V12h6v10' },
+  { label: '点播', path: '/vod', match: ['/vod', '/detail'], icon: 'M2 7h20v14H2z M7 3v4 M17 3v4 M7 17v4 M17 17v4 M2 12h20' },
+  { label: '直播', path: '/live', match: ['/live'], icon: 'M4 6h16v12H4z M8 21h8 M12 18v3' },
+  { label: '搜索', path: '/search', match: ['/search'], icon: 'M11 19a8 8 0 1 0 0-16 8 8 0 0 0 0 16z M21 21l-4.35-4.35' },
+  { label: '我的', path: '/settings', match: ['/settings', '/collect', '/history', '/webdav'], icon: 'M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2 M12 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8z' }
+]
+
 const pad = (n: number) => (n < 10 ? '0' + n : '' + n)
 
 function tick() {
@@ -52,6 +61,10 @@ onUnmounted(() => clearInterval(timer))
 function active(path: string) {
   if (path === '/') return route.name === 'home'
   return route.path.startsWith(path)
+}
+
+function tabActive(match: string[]) {
+  return match.some((p) => (p === '/' ? route.name === 'home' : route.path.startsWith(p)))
 }
 
 function navigate(path: string) {
@@ -114,6 +127,25 @@ function navigate(path: string) {
       </span>
     </div>
   </div>
+
+  <!-- 移动端底部 Tab：最高频入口常驻，避免每次都进汉堡菜单 -->
+  <nav class="tabbar mobile-only" aria-label="底部导航">
+    <button
+      v-for="t in tabs"
+      :key="t.path"
+      class="tab-item"
+      :class="{ active: tabActive(t.match) }"
+      :aria-label="t.label"
+      :aria-current="tabActive(t.match) ? 'page' : undefined"
+      @click="navigate(t.path)"
+    >
+      <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor"
+           stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path :d="t.icon" />
+      </svg>
+      <span>{{ t.label }}</span>
+    </button>
+  </nav>
 </template>
 
 <style scoped>
@@ -169,7 +201,7 @@ function navigate(path: string) {
   white-space: nowrap;
 }
 .nav-item:hover {
-  color: #fff;
+  color: var(--txt);
 }
 .nav-item.active {
   color: var(--selected);
@@ -207,7 +239,7 @@ function navigate(path: string) {
 .hamburger span {
   display: block;
   height: 2px;
-  background: #fff;
+  background: var(--txt);
   border-radius: 2px;
   transition: all 0.25s;
   transform-origin: center;
@@ -250,6 +282,39 @@ function navigate(path: string) {
   color: var(--selected);
   border-left-color: var(--selected);
   background: var(--card);
+}
+
+/* 移动端底部 Tab */
+.tabbar {
+  display: none;
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 90;
+  background: var(--surface);
+  border-top: 1px solid var(--border);
+  padding: 6px 4px calc(6px + env(safe-area-inset-bottom, 0px));
+  box-shadow: 0 -4px 18px rgba(0, 0, 0, 0.08);
+}
+.tab-item {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  padding: 4px 0;
+  border: none;
+  background: none;
+  color: var(--dim);
+  font-size: 11px;
+  cursor: pointer;
+}
+.tab-item.active {
+  color: var(--selected);
+}
+.tab-item svg {
+  display: block;
 }
 
 /* 响应式断点 */

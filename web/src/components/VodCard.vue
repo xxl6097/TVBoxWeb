@@ -63,7 +63,7 @@ const firstChar = computed(() => (props.vod.name ? props.vod.name.trim()[0] || '
   transition: border-color 0.14s;
 }
 .vod-card:hover .poster {
-  border-color: #fff;
+  border-color: var(--txt);
 }
 .poster img {
   width: 100%;
@@ -140,7 +140,7 @@ const firstChar = computed(() => (props.vod.name ? props.vod.name.trim()[0] || '
 /* ===== 移动端：触摸替代 hover ===== */
 @media (max-width: 640px) {
   .vod-card:active .poster {
-    border-color: #fff;
+    border-color: var(--txt);
     transform: scale(0.97);
   }
   /* 名称在手机上不限2行 */

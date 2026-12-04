@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ref, computed, onMounted } from 'vue'
 import { useRouter } from 'vue-router'
+import { ElMessageBox } from 'element-plus'
 import { api, humanizeApiError, getAuthToken, setAuthToken } from '@/api'
 import { getTheme, setTheme, type ThemeMode } from '@/theme'
 import { useAppStore } from '@/stores/app'
@@ -20,9 +21,32 @@ function changeTheme(m: ThemeMode) {
   setTheme(m)
   app.showTip('外观已切换')
 }
-function saveAuthToken() {
-  setAuthToken(authTokenInput.value.trim())
-  app.showTip('访问口令已保存，刷新页面后生效')
+async function saveAuthToken() {
+  const next = authTokenInput.value.trim()
+  if (next) {
+    // 保存前先用「不带 Cookie」的请求验一次口令：
+    // 输错后所有 API 都会 401，用户会被踢到登录页，而登录页没有口令输入框。
+    try {
+      const res = await fetch(`/api/status?verifyToken=${Date.now()}`, {
+        credentials: 'omit',
+        cache: 'no-store',
+        headers: { 'X-Auth-Token': next }
+      })
+      if (res.status === 401) {
+        app.showTip('口令不正确，未保存')
+        return
+      }
+      if (!res.ok) {
+        app.showTip(`口令校验失败（HTTP ${res.status}），未保存`)
+        return
+      }
+    } catch {
+      app.showTip('无法连接服务端校验口令，未保存')
+      return
+    }
+  }
+  setAuthToken(next)
+  app.showTip(next ? '访问口令已校验并保存' : '已清除访问口令')
 }
 
 // ===== 整站备份 / 恢复 / 出厂重置 =====
@@ -48,8 +72,34 @@ async function importBackup(e: Event) {
   const input = e.target as HTMLInputElement
   const f = input.files?.[0]
   if (!f) return
+  let data: Record<string, unknown>
   try {
-    const data = JSON.parse(await f.text())
+    data = JSON.parse(await f.text())
+    if (!data || typeof data !== 'object' || Array.isArray(data)) {
+      throw new Error('文件内容不是备份对象')
+    }
+  } catch (err) {
+    app.showTip('导入失败：备份文件不是合法 JSON')
+    input.value = ''
+    return
+  }
+  // 恢复是整体覆盖：没有确认的话，选错文件就会把配置、收藏、历史全冲掉。
+  try {
+    await ElMessageBox.confirm(
+      `将用「${f.name}」覆盖当前全部配置、收藏和播放历史。\n服务端会自动保留上一份 store.json 备份，但界面内不会自动回滚。建议先导出当前备份。`,
+      '导入备份',
+      {
+        confirmButtonText: '覆盖并导入',
+        cancelButtonText: '取消',
+        type: 'warning',
+        distinguishCancelAndClose: true
+      }
+    )
+  } catch {
+    input.value = ''
+    return
+  }
+  try {
     await api.restore(data)
     app.showTip('备份已恢复，刷新页面后生效')
   } catch (err) {
@@ -108,6 +158,8 @@ const showAll      = ref(false)
 const speedResults = ref<Record<string, { ms: number; ok: boolean }>>({})
 const speedTested  = ref(false)
 const testing      = ref(false)
+// “站源筛选”开关必须真的影响列表，而不只是改文案
+const visibleSites = computed(() => showAll.value ? sites.value : sites.value.filter((s) => s.usable))
 
 // ===== 网盘 =====
 const wdSources  = ref<WebdavSource[]>([])
@@ -263,6 +315,8 @@ async function speedTest() {
       if (sa.ok !== sb.ok) return sa.ok ? -1 : 1
       return sa.ms - sb.ms
     })
+  } catch (e: any) {
+    app.showTip('测速失败：' + humanizeApiError(e))
   } finally { testing.value = false }
 }
 
@@ -646,7 +700,8 @@ async function clearHistory() {
             <template v-if="showSites">
               <div class="sdiv"></div>
               <p v-if="!sites.length" class="note" style="padding:12px 18px 16px">暂无站点配置，可以去「播放源 → 点播配置」导入。</p>
-              <div v-for="s in sites" :key="s.key" class="site-row">
+              <p v-else-if="!visibleSites.length" class="note" style="padding:12px 18px 16px">当前没有可用站源，可以切换到「全部」查看失败原因，或回到「播放源」重新订阅 / 测速。</p>
+              <div v-for="s in visibleSites" :key="s.key" class="site-row">
                 <div class="site-bar">
                   <el-switch :model-value="enabledKeys.has(s.key)" :disabled="!s.usable" @change="(v: any) => toggleSite(s, v)" />
                 </div>
@@ -766,13 +821,19 @@ async function clearHistory() {
             <template v-if="showPrivacy">
               <div class="sdiv"></div>
               <div class="privacy-block">
-                <p>本应用不收集任何个人信息，没有自己的服务器。</p>
-                <p>· 本机保存：源地址、收藏、历史、播放进度——均不上传。</p>
-                <p>· 网络请求只发往你填写的第三方地址，不经过开发者。</p>
-                <p>· 无广告、无统计 SDK、无账号。</p>
-                <p>· 本应用为本地播放器，不提供、不存储、不分发任何影视内容；内容全部来自你自行填写的第三方接口。</p>
+                <p>本应用不包含广告、统计 SDK 或第三方追踪。</p>
+                <p>· 源地址、收藏、历史、播放进度保存在你自行部署的服务端 data 目录，不会上传到开发者服务器。</p>
+                <p>· 网络请求只发往你填写的第三方站源 / 网盘地址。</p>
+                <p>· 是否启用账号登录由部署者通过 -user / -pass 决定；启用后账号仅用于本机鉴权。</p>
+                <p>· 本应用为播放器前端，不提供、不存储、不分发任何影视内容；内容全部来自你自行填写的第三方接口。</p>
               </div>
             </template>
+            <div class="sdiv"></div>
+            <div class="srow srow-clickable" @click="router.push('/direct')">
+              <span class="srow-title">直连播放</span>
+              <span class="srow-val">粘贴 m3u8 / mp4 地址</span>
+              <span class="arrow" style="margin-left:8px">›</span>
+            </div>
             <div class="sdiv"></div>
             <div class="srow srow-clickable" @click="goMetrics">
               <span class="srow-title">性能监控</span>
@@ -917,7 +978,7 @@ async function clearHistory() {
   flex-shrink: 0;
   transition: background 0.14s;
 }
-.nav-item.active .nav-bar { background: #fff; }
+.nav-item.active .nav-bar { background: var(--txt); }
 .nav-label {
   font-size: 17px;
   color: var(--sub);
@@ -925,7 +986,7 @@ async function clearHistory() {
   flex: 1;
   transition: color 0.14s;
 }
-.nav-item.active .nav-label { color: #fff; font-weight: 500; }
+.nav-item.active .nav-label { color: var(--txt); font-weight: 500; }
 .nav-badge {
   font-size: 12px;
   color: var(--dim);
@@ -973,7 +1034,7 @@ async function clearHistory() {
   min-width: 0;
   width: 380px;
 }
-.srow-title { font-size: 16px; color: #fff; }
+.srow-title { font-size: 16px; color: var(--txt); }
 .srow-title.warn { color: var(--warn); }
 .srow-val  { font-size: 13px; color: var(--selected); }
 .srow-dim  { font-size: 13px; color: var(--dim); }
@@ -1008,7 +1069,7 @@ async function clearHistory() {
 }
 .site-bar { flex-shrink: 0; }
 .site-info { flex: 1; min-width: 0; }
-.site-name { font-size: 15px; color: #fff; display: flex; align-items: center; gap: 8px; }
+.site-name { font-size: 15px; color: var(--txt); display: flex; align-items: center; gap: 8px; }
 .site-meta { font-size: 12px; color: var(--dim); margin-top: 3px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 520px; }
 .site-meta.warn { color: var(--warn); }
 .speed-tag { font-size: 12px; padding: 1px 8px; border-radius: 10px; background: rgba(255,255,255,0.1); color: var(--dim); }

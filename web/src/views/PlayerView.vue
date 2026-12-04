@@ -34,6 +34,8 @@ const vodId = (route.query.id as string) || ''
 const vodName = (route.query.name as string) || (route.query.vodTitle as string) || ''
 const vodPic = (route.query.pic as string) || ''
 const vodSiteName = (route.query.siteName as string) || ''
+// 上次播放的线路名：写回历史，详情页据此切回同一条线路，避免多线路续错集
+const lineFrom = (route.query.from as string) || ''
 /**
  * 起播位置（毫秒），由 ?pos= 传入。
  * 自动换源时用它把「原来看到哪」带到新源 —— 新源 vodId 是新的，
@@ -168,8 +170,10 @@ const volPct = computed(() => (muted.value ? '静音' : Math.round(volume.value 
 const progressPct = computed(() => (durMs.value > 0 ? (curMs.value / durMs.value) * 100 : 0))
 
 // ===== 移动端检测 =====
-const isMobile = ref(false)
-function checkMobile() { isMobile.value = window.innerWidth <= 640 }
+// 只在进播放页时判定一次，不跟随 resize 变化。
+// 原先监听 resize，手机转横屏（或进入全屏触发横屏锁）时 innerWidth 越过 640，
+// 会直接切换到桌面模板并重建 <video>，而 hls 实例还绑在旧元素上 —— 表现为黑屏/断播。
+const isMobile = ref(window.innerWidth <= 640)
 
 // ===== 画中画 =====
 const isPip = ref(false)
@@ -1074,12 +1078,45 @@ function togglePlay() {
 }
 
 // 点画面：控制条收着时先唤出，再点才切播放/暂停。
+// 触摸设备上要忽略 touchend 之后浏览器补发的 click：否则单击会先被手势
+// 的 280ms 定时器处理一次，又被 click 处理一次，常见表现是点画面直接暂停。
+let lastTouchAt = 0
 function onSurfaceClick() {
+  if (Date.now() - lastTouchAt < 500) return
   if (!showOsd.value) {
     popOsd()
     return
   }
   togglePlay()
+}
+
+// 触摸从按钮/OSD 控件上开始时，不要把它当成「点画面」的手势，
+// 否则点一次控制按钮会顺带触发 280ms 后的 OSD 开关。
+let touchOnControl = false
+function isControlTarget(target: EventTarget | null): boolean {
+  const el = target as HTMLElement | null
+  return !!el?.closest?.('button, a, input, textarea, select, .el-button, .skip-btn, .m-osd-fullscreen, .m-err')
+}
+
+function onTouchStartWrapped(e: TouchEvent) {
+  lastTouchAt = Date.now()
+  touchOnControl = isControlTarget(e.target)
+  if (touchOnControl) return
+  onTouchStart(e)
+}
+
+function onTouchMoveWrapped(e: TouchEvent) {
+  if (touchOnControl) return
+  onTouchMove(e)
+}
+
+function onTouchEndWrapped(e: TouchEvent) {
+  lastTouchAt = Date.now()
+  if (touchOnControl) {
+    touchOnControl = false
+    return
+  }
+  onTouchEnd(e)
 }
 
 function onMouseMove() {
@@ -1476,6 +1513,16 @@ function goBack() {
   }
 }
 
+/** 播放失败时的出口：按片名去搜索其他源，避免只能返回详情页手动再找。 */
+function searchOtherSource() {
+  savePos()
+  if (vodName) {
+    router.push({ name: 'search', query: { kw: vodName } })
+    return
+  }
+  goBack()
+}
+
 // 手动切换直播线路（同一频道的多线路）
 async function switchLine(url: string) {
   if (url === rawUrl) {
@@ -1513,6 +1560,9 @@ async function switchLine(url: string) {
 }
 
 function retry() {
+  // 重试要从当前进度继续，而不是从 0 开始。
+  // 先取实时位置：destroyPlayer 之后 video 元素被清理，就拿不到了。
+  const resumeMs = isLive ? 0 : realPosMs()
   destroyPlayer()
   liveFail = 0
   // 用户主动重试 = 重新给一次机会，把兜底标记也清掉
@@ -1522,6 +1572,8 @@ function retry() {
   curMs.value = 0
   durMs.value = 0
   errMsg.value = ''
+  // initPlayer 会从 player.seek 恢复起播位置
+  if (resumeMs > 0) player.seek = resumeMs
   resolving.value = true
   safeResolve().then(() => initPlayer())
 }
@@ -1597,7 +1649,7 @@ function savePos() {
       pic: vodPic,
       epName: player.current?.name || '',
       epIndex: player.idx,
-      from: '',
+      from: lineFrom,
       pos: Math.floor(pos),
       dur: durMs.value > 0 ? Math.floor(durMs.value) : 0,
       time: Date.now()
@@ -1646,7 +1698,7 @@ function savePosBeacon() {
       pic: vodPic,
       epName: player.current?.name || '',
       epIndex: player.idx,
-      from: '',
+      from: lineFrom,
       pos: Math.floor(pos),
       dur,
       time: Date.now()
@@ -1803,8 +1855,6 @@ onMounted(() => {
   document.addEventListener('webkitfullscreenchange', onFullscreenChange)
   document.addEventListener('mozfullscreenchange', onFullscreenChange)
   document.addEventListener('MSFullscreenChange', onFullscreenChange)
-  checkMobile()
-  window.addEventListener('resize', checkMobile)
   // 关标签页/切后台时兜底保存进度：这两种情况下 onUnmounted 不会执行
   window.addEventListener('pagehide', onPageHide)
   document.addEventListener('visibilitychange', onVisibilityChange)
@@ -1815,7 +1865,6 @@ onUnmounted(() => {
   document.removeEventListener('webkitfullscreenchange', onFullscreenChange)
   document.removeEventListener('mozfullscreenchange', onFullscreenChange)
   document.removeEventListener('MSFullscreenChange', onFullscreenChange)
-  window.removeEventListener('resize', checkMobile)
   window.removeEventListener('pagehide', onPageHide)
   document.removeEventListener('visibilitychange', onVisibilityChange)
 })
@@ -1841,8 +1890,10 @@ onUnmounted(() => {
     <div v-else-if="buffering" class="center-tip">缓冲中…</div>
     <div v-else-if="errMsg" class="center-tip err">
       <p>{{ errMsg }}</p>
-      <div class="err-actions">
+      <div class="err-actions" @click.stop>
         <el-button @click="retry">重试</el-button>
+        <el-button v-if="!isLive && player.hasNext" @click="switchEpisode(1)">下一集</el-button>
+        <el-button v-if="!isLive && vodName" @click="searchOtherSource">换源</el-button>
         <el-button @click="goBack">返回</el-button>
       </div>
     </div>
@@ -1972,10 +2023,9 @@ onUnmounted(() => {
     <div
       class="m-video-wrap"
       @click="onSurfaceClick"
-      @dblclick="toggleFullscreen"
-      @touchstart="onTouchStart"
-      @touchmove="onTouchMove"
-      @touchend="onTouchEnd"
+      @touchstart="onTouchStartWrapped"
+      @touchmove="onTouchMoveWrapped"
+      @touchend="onTouchEndWrapped"
     >
       <video ref="videoEl" class="video" :style="{ objectFit: scaleFit }"></video>
 
@@ -1990,8 +2040,10 @@ onUnmounted(() => {
       <div v-else-if="buffering" class="m-center-tip">缓冲中…</div>
       <div v-else-if="errMsg" class="m-center-tip m-err">
         <p>{{ errMsg }}</p>
-        <div class="err-actions">
+        <div class="err-actions" @click.stop>
           <el-button size="small" @click="retry">重试</el-button>
+          <el-button v-if="!isLive && player.hasNext" size="small" @click="switchEpisode(1)">下一集</el-button>
+          <el-button v-if="!isLive && vodName" size="small" @click="searchOtherSource">换源</el-button>
           <el-button size="small" @click="goBack">返回</el-button>
         </div>
       </div>

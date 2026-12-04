@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, computed, onMounted } from 'vue'
+import { ref, computed, nextTick, onMounted } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { api, humanizeApiError } from '@/api'
 import { useAppStore } from '@/stores/app'
@@ -40,6 +40,7 @@ const watchedEps = ref<Set<number>>(new Set())
 // 上次播放进度（毫秒），用于续播
 const histPos = ref(0)
 const posterFailed = ref(false)
+const epsEl = ref<HTMLElement | null>(null)
 
 async function loadDetail() {
   loading.value = true
@@ -98,14 +99,46 @@ onMounted(async () => {
     const hist = await api.history()
     const h = hist.find((x) => x.siteKey === siteKey && x.vodId === vodId)
     if (h) {
-      watchedEp.value = h.epIndex
-      watchedEps.value = new Set(h.watchedEps?.length ? h.watchedEps : [h.epIndex])
+      // 历史里的 from 是上次播放的线路名。先切回同一条线路，再用集名校正集号：
+      // 只按 epIndex 套默认线路，多线路集数/顺序不同时会续到错误一集。
+      const lineIdx = h.from ? lines.value.findIndex((l) => l.name === h.from) : -1
+      if (lineIdx >= 0) curLine.value = lineIdx
+      let epIndex = h.epIndex
+      const line = lines.value[curLine.value]
+      if (line && h.epName) {
+        const byName = line.eps.findIndex((e) => e.name === h.epName)
+        if (byName >= 0) epIndex = byName
+      }
+      watchedEp.value = epIndex
+      watchedEps.value = new Set(h.watchedEps?.length ? h.watchedEps : [epIndex])
       histPos.value = h.pos || 0
+      await nextTick()
+      scrollToWatchedEp()
     }
   } catch {
     /* ignore */
   }
 })
+
+/** 把剧集框滚到上次观看的那一集，长剧不用手动翻。 */
+function scrollToWatchedEp() {
+  if (watchedEp.value < 0) return
+  const el = epsEl.value
+  const line = lines.value[curLine.value]
+  if (!el || !line) return
+  const displayIdx = reverse.value ? line.eps.length - 1 - watchedEp.value : watchedEp.value
+  const child = el.children[displayIdx] as HTMLElement | undefined
+  if (!child) return
+  const cr = child.getBoundingClientRect()
+  const er = el.getBoundingClientRect()
+  el.scrollTop += cr.top - er.top - (er.height - cr.height) / 2
+}
+
+function playFirst() {
+  const line = lines.value[curLine.value]
+  if (!line || !line.eps.length) return
+  play(reverse.value ? line.eps.length - 1 : 0, false)
+}
 
 const eps = computed(() => {
   if (!lines.value.length) return []
@@ -123,10 +156,9 @@ function isWatched(displayIdx: number): boolean {
 
 const meta = computed(() => {
   if (!vod.value) return ''
+  // 主演在模板里单独一行渲染，这里不要重复拼进去
   const parts = [vod.value.typeName, vod.value.year, vod.value.area, vod.value.remark].filter(Boolean)
-  const line = parts.join(' · ')
-  const actor = vod.value.actor ? '主演：' + vod.value.actor : ''
-  return [line, actor].filter(Boolean).join(' · ') || '暂无资料'
+  return parts.join(' · ') || '暂无资料'
 })
 
 function toggleFav() {
@@ -174,7 +206,7 @@ function play(epIndex: number, resume = false) {
       name: vod.value.name,
       pic: vod.value.pic || '',
       siteName: vod.value.siteName || '',
-      from: '',
+      from: line.name,
       epIndex: String(realIndex),
       vodTitle: vod.value.name,
       lineIdx: String(curLine.value),
@@ -256,7 +288,11 @@ function resumePlay() {
           <el-button v-if="histPos > 0" type="primary" @click="resumePlay">
             继续播放{{ watchedEp >= 0 ? ' · 第' + (watchedEp + 1) + '集' : '' }}
           </el-button>
-          <el-button :type="histPos > 0 ? 'default' : 'primary'" @click="toggleFav">{{ isFav ? '已收藏' : '收藏' }}</el-button>
+          <!-- 没有历史时也要有主播放按钮：否则首屏只有「收藏」，用户得先往下找剧集 -->
+          <el-button v-else type="primary" :disabled="!lines.length" @click="playFirst">
+            播放
+          </el-button>
+          <el-button @click="toggleFav">{{ isFav ? '已收藏' : '收藏' }}</el-button>
         </div>
       </div>
     </div>
@@ -287,7 +323,7 @@ function resumePlay() {
         <span v-if="watchedEps.size" class="eps-seen">· 已看 {{ watchedEps.size }} 集</span>
         <span class="eps-order" @click="reverse = !reverse">{{ reverse ? '正序' : '倒序' }}</span>
       </div>
-      <div class="eps">
+      <div ref="epsEl" class="eps">
         <span
           v-for="(ep, i) in eps"
           :key="i"
@@ -431,7 +467,7 @@ function resumePlay() {
   cursor: pointer;
 }
 .eps-order:hover {
-  color: #fff;
+  color: var(--txt);
 }
 .eps {
   display: grid;

@@ -812,7 +812,7 @@ function back() {
   cursor: pointer;
 }
 .hist-del:hover {
-  color: #fff;
+  color: var(--txt);
   background: var(--card-hi);
 }
 .src-list {

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, computed, onMounted, watch } from 'vue'
+import { ref, computed, nextTick, onMounted, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { api, humanizeApiError } from '@/api'
 import { useAppStore } from '@/stores/app'
@@ -23,6 +23,7 @@ const filters = ref<FilterGroup[]>([])
 const filterVals = ref<Record<string, string>>({})
 const loading = ref(false)
 const loadError = ref('')
+const resultsEl = ref<HTMLElement | null>(null)
 
 const currentSite = computed(() => sites.value.find((s) => s.key === siteKey.value))
 
@@ -90,7 +91,8 @@ function syncQuery() {
   router.replace({ query: q })
 }
 
-// 从 URL query 的 tid 参数选中对应分类
+// 从 URL query 的 tid 参数选中对应分类，并把该分类的筛选胶囊重建出来。
+// 只回填 filterVals 不重建 filters 的话，筛选实际生效但界面上看不到、也清不掉。
 function applyTidFromQuery() {
   const tid = (route.query.tid as string) || ''
   const cat = tid ? categories.value.find((c) => c.id === tid) : null
@@ -103,7 +105,20 @@ function applyTidFromQuery() {
       selectedChild.value = tid
     }
   }
+  if (currentSite.value) {
+    filters.value = parseFilters(currentSite.value.ext, selectedParent.value)
+  }
   load()
+}
+
+// 翻页/切分类后回到结果列表顶部。小于 240 条时 VodGrid 不会走虚拟滚动，
+// 组件内部的滚动恢复逻辑也就不会触发，必须由页面显式处理。
+async function scrollToResults() {
+  await nextTick()
+  const el = resultsEl.value
+  if (!el) return
+  const top = window.scrollY + el.getBoundingClientRect().top - 72
+  if (window.scrollY > top) window.scrollTo({ top, behavior: 'smooth' })
 }
 
 watch(siteKey, async () => {
@@ -129,24 +144,26 @@ async function loadCategories() {
   }
 }
 
-function selectParent(tid: string) {
+async function selectParent(tid: string) {
   selectedParent.value = tid
   selectedChild.value = ''
   filterVals.value = {}
   curPage.value = 1
-  syncQuery()
-  load()
   // 更新筛选
   if (currentSite.value) {
     filters.value = parseFilters(currentSite.value.ext, tid)
   }
+  syncQuery()
+  await load()
+  await scrollToResults()
 }
 
-function selectChild(tid: string) {
+async function selectChild(tid: string) {
   selectedChild.value = tid
   curPage.value = 1
   syncQuery()
-  load()
+  await load()
+  await scrollToResults()
 }
 
 function currentTid(): string {
@@ -182,22 +199,24 @@ function buildExt(): string {
   return '&' + parts.map(([k, v]) => `${k}=${encodeURIComponent(v)}`).join('&')
 }
 
-function applyFilter(key: string, v: string) {
+async function applyFilter(key: string, v: string) {
   filterVals.value[key] = v
   curPage.value = 1
   syncQuery()
-  load()
+  await load()
+  await scrollToResults()
 }
 
 function setFilterVal(key: string, v: string) {
   applyFilter(key, v)
 }
 
-function goto(p: number) {
+async function goto(p: number) {
   if (p < 1 || p > page.value.pageCount) return
   curPage.value = p
   syncQuery()
-  load()
+  await load()
+  await scrollToResults()
 }
 
 // 解析站点 ext 里的 filters（与后端 cms.FiltersOf 同逻辑）
@@ -264,7 +283,7 @@ function parseFilters(ext: string, tid: string): FilterGroup[] {
         <span
           class="chip"
           :class="{ active: !selectedChild }"
-          @click="selectedChild = ''; load()"
+          @click="selectChild('')"
         >全部</span>
         <span
           v-for="c in childrenOf(selectedParent)"
@@ -292,9 +311,9 @@ function parseFilters(ext: string, tid: string): FilterGroup[] {
       </div>
     </div>
 
-    <div>
+    <div ref="resultsEl">
       <ErrorState v-if="loadError" :message="loadError" @retry="load" />
-      <VodGrid v-else :vods="page.items" :loading="loading" />
+      <VodGrid v-else :vods="page.items" :loading="loading" hide-empty />
       <div v-if="!loading && !loadError && !page.items.length" class="vod-empty">
         <p>暂无内容</p>
         <p class="hint">可以切换分类或站源，或到「设置 → 订阅」重新导入</p>

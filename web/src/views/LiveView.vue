@@ -213,8 +213,10 @@ const rawChannels = computed<Channel[]>(() => {
 })
 
 const channels = computed<Channel[]>(() => {
-  const base = selFav.value ? favs.value : rawChannels.value
   const k = kw.value.trim().toLowerCase()
+  // 输入关键词时检索全部频道，而不是只过滤当前分组：
+  // 用户在大源里找一个台，不应该先知道它在哪个分组。
+  const base = k ? allChannels.value : (selFav.value ? favs.value : rawChannels.value)
   if (!k) return base
   return base.filter((c) => c.name.toLowerCase().includes(k))
 })
@@ -1373,7 +1375,9 @@ onUnmounted(() => {
             {{ checking ? '停止' : '检测' }}
           </button>
           <button class="tool-btn" @click="reloadChannels">刷新</button>
-          <button v-if="epgOn || epgUrl" class="tool-btn" :class="{ on: epgOpen }" @click="openEpg">
+          <!-- 始终显示：未配置 EPG 时点进去就是地址编辑页。
+               之前只在 epgOn || epgUrl 时显示，导致永远没有入口首次配置。 -->
+          <button class="tool-btn" :class="{ on: epgOpen }" @click="openEpg">
             节目单
           </button>
         </div>
@@ -2233,6 +2237,9 @@ onUnmounted(() => {
   border-radius: var(--lt-row-radius);
   cursor: pointer;
   transition: background 0.16s ease-out;
+  /* 上千频道时跳过屏外行的布局/绘制；真正的窗口化列表仍值得后续补上 */
+  content-visibility: auto;
+  contain-intrinsic-size: auto 48px;
 }
 .ch:hover {
   background: var(--lt-row-idle);

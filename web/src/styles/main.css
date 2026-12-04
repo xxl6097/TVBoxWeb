@@ -29,7 +29,9 @@ html.light {
   --txt: #1a1820;
   --sub: rgba(0, 0, 0, 0.68);
   --dim: rgba(0, 0, 0, 0.46);
-  --selected: #f5c400;
+  /* 深黄：亮黄 #f5c400 在白底上对比度只有 1.5:1，几乎看不清。
+     这里统一换成暗琥珀色，既保留品牌黄，又能满足可读性。 */
+  --selected: #7a5c00;
   --accent: #1a1820;
   --card: rgba(0, 0, 0, 0.04);
   --card-hi: rgba(0, 0, 0, 0.09);
@@ -37,6 +39,15 @@ html.light {
   --white-30: rgba(0, 0, 0, 0.14);
   --warn: #b3261e;
   --live: #d32f2f;
+
+  /* Element Plus 亮色主色：与黄色强调色同色系，避免默认蓝与整体风格冲突 */
+  --el-color-primary: #7a5c00;
+  --el-color-primary-light-3: #9a7c33;
+  --el-color-primary-light-5: #b09a66;
+  --el-color-primary-light-7: #c7b899;
+  --el-color-primary-light-8: #d5cbb3;
+  --el-color-primary-light-9: #e4ded2;
+  --el-color-primary-dark-2: #5c4500;
 }
 html.light body { background: var(--bg); color: var(--txt); }
 
@@ -74,7 +85,7 @@ a {
   height: 8px;
 }
 ::-webkit-scrollbar-thumb {
-  background: rgba(255, 255, 255, 0.15);
+  background: var(--white-30);
   border-radius: 4px;
 }
 ::-webkit-scrollbar-track {
@@ -102,8 +113,9 @@ html.dark {
   --el-color-black: #141218;
 }
 
-/* 主按钮（primary）：白底深字 —— FongMi 的主操作按钮样式，避免白底白字 */
-.el-button--primary {
+/* 主按钮（primary）：白底深字 —— FongMi 的主操作按钮样式，避免白底白字。
+   注意：以下深色覆盖必须限定在 html.dark，否则浅色主题会继承「白字白底」。 */
+html.dark .el-button.el-button--primary {
   --el-button-text-color: #141218;
   --el-button-bg-color: #ffffff;
   --el-button-border-color: #ffffff;
@@ -119,7 +131,7 @@ html.dark {
 }
 
 /* 默认按钮：深底白字 + 可辨识描边，避免和背景糊成一片 */
-.el-button {
+html.dark .el-button {
   --el-button-text-color: rgba(255, 255, 255, 0.9);
   --el-button-bg-color: rgba(255, 255, 255, 0.06);
   --el-button-border-color: rgba(255, 255, 255, 0.22);
@@ -132,40 +144,100 @@ html.dark {
 }
 
 /* 文字按钮（link）：亮黄，清晰可点 */
-.el-button.is-link,
-.el-button--text {
+html.dark .el-button.is-link,
+html.dark .el-button--text {
   --el-button-text-color: #ffeb3b;
   --el-button-hover-text-color: #ffe666;
   --el-button-active-text-color: #ffe666;
 }
 
 /* 开关开启态：黄色（FongMi 选中强调色）+ 深色滑块，避免白底白块 */
-.el-switch.is-checked .el-switch__core {
+html.dark .el-switch.is-checked .el-switch__core {
   background-color: #ffeb3b;
   border-color: #ffeb3b;
 }
-.el-switch.is-checked .el-switch__core .el-switch__action {
+html.dark .el-switch.is-checked .el-switch__core .el-switch__action {
   background-color: #141218;
 }
 
 /* 复选框 / 单选 选中态：黄色 + 深色勾 */
-.el-checkbox__input.is-checked .el-checkbox__inner,
-.el-checkbox__input.is-indeterminate .el-checkbox__inner {
+html.dark .el-checkbox__input.is-checked .el-checkbox__inner,
+html.dark .el-checkbox__input.is-indeterminate .el-checkbox__inner {
   background-color: #ffeb3b;
   border-color: #ffeb3b;
 }
-.el-checkbox__input.is-checked .el-checkbox__inner::after {
+html.dark .el-checkbox__input.is-checked .el-checkbox__inner::after {
   border-color: #141218;
 }
-.el-radio__input.is-checked .el-radio__inner {
+html.dark .el-radio__input.is-checked .el-radio__inner {
   background-color: #ffeb3b;
   border-color: #ffeb3b;
 }
-.el-radio__input.is-checked .el-radio__inner::after {
+html.dark .el-radio__input.is-checked .el-radio__inner::after {
   background-color: #141218;
 }
-.el-radio__input.is-checked + .el-radio__label {
+html.dark .el-radio__input.is-checked + .el-radio__label {
   color: #ffeb3b;
+}
+
+/* ===== 亮色主题：Element Plus 按钮/控件显式配色 =====
+   不能直接复用深色规则：深色按钮是「白字 + 半透明白底」，
+   放到浅色背景上等于不可见。 */
+html.light .el-button.el-button--primary {
+  --el-button-text-color: #ffffff;
+  --el-button-bg-color: #1a1820;
+  --el-button-border-color: #1a1820;
+  --el-button-hover-text-color: #ffffff;
+  --el-button-hover-bg-color: #3a3841;
+  --el-button-hover-border-color: #3a3841;
+  --el-button-active-text-color: #ffffff;
+  --el-button-active-bg-color: #000000;
+  --el-button-active-border-color: #000000;
+  --el-button-disabled-text-color: rgba(255, 255, 255, 0.5);
+  --el-button-disabled-bg-color: rgba(26, 24, 32, 0.45);
+  --el-button-disabled-border-color: rgba(26, 24, 32, 0.45);
+}
+html.light .el-button {
+  --el-button-text-color: var(--txt);
+  --el-button-bg-color: var(--surface);
+  --el-button-border-color: var(--border);
+  --el-button-hover-text-color: var(--txt);
+  --el-button-hover-bg-color: var(--surface-2);
+  --el-button-hover-border-color: var(--selected);
+  --el-button-active-text-color: var(--txt);
+  --el-button-active-bg-color: var(--surface-2);
+  --el-button-active-border-color: var(--selected);
+}
+html.light .el-button.is-link,
+html.light .el-button--text {
+  --el-button-text-color: var(--selected);
+  --el-button-hover-text-color: #5c4500;
+  --el-button-active-text-color: #5c4500;
+}
+html.light .el-switch.is-checked .el-switch__core {
+  background-color: var(--selected);
+  border-color: var(--selected);
+}
+html.light .el-switch.is-checked .el-switch__core .el-switch__action {
+  background-color: #ffffff;
+}
+html.light .el-checkbox__input.is-checked .el-checkbox__inner,
+html.light .el-checkbox__input.is-indeterminate .el-checkbox__inner {
+  background-color: var(--selected);
+  border-color: var(--selected);
+}
+html.light .el-checkbox__input.is-checked .el-checkbox__inner::after {
+  border-color: #ffffff;
+}
+html.light .el-radio__input.is-checked .el-radio__inner {
+  background-color: var(--selected);
+  border-color: var(--selected);
+}
+html.light .el-radio__input.is-checked .el-radio__inner::after {
+  background-color: #ffffff;
+}
+html.light .el-radio__input.is-checked + .el-radio__label {
+  color: var(--selected);
 }
 
 /* 通用页面容器 */
@@ -244,9 +316,9 @@ html.dark {
     display: flex !important;
   }
 
-  /* 全局间距收窄 */
+  /* 全局间距收窄；底部给移动端 Tab 留出安全空间 */
   .page {
-    padding-bottom: 80px;
+    padding-bottom: calc(96px + env(safe-area-inset-bottom, 0px));
   }
   .section-title {
     padding: 0 16px;

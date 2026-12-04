@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ref, onMounted, watch } from 'vue'
 import { useRouter } from 'vue-router'
-import { api } from '@/api'
+import { api, humanizeApiError } from '@/api'
 import { useAppStore } from '@/stores/app'
 import { autoSwitchAndPlay } from '@/utils/autoSwitchFlow'
 import { fmtMs } from '@/utils/format'
@@ -9,6 +9,7 @@ import type { Vod, HistItem, Category } from '@/types'
 import TopBar from '@/components/TopBar.vue'
 import VodGrid from '@/components/VodGrid.vue'
 import SkeletonList from '@/components/SkeletonList.vue'
+import ErrorState from '@/components/ErrorState.vue'
 
 const router = useRouter()
 const app = useAppStore()
@@ -17,6 +18,7 @@ const history = ref<HistItem[]>([])
 const feed = ref<Vod[]>([])
 const feedSummary = ref('')
 const loading = ref(true)
+const loadError = ref('')
 const hasSites = ref(false)
 const confirmClear = ref(false)
 let confirmTimer = 0
@@ -59,6 +61,7 @@ function isDeadHist(h: HistItem): boolean {
 }
 
 async function loadFeed() {
+  loadError.value = ''
   try {
     // 网盘历史和点播历史是两套存储（/api/webdav/history vs /api/history）。
     // 首页「继续观看」原来只读后者，所以在网盘里看过的片子在这里永远看不到，
@@ -98,9 +101,16 @@ async function loadFeed() {
     history.value = [...normal, ...wdItems].sort((a, b) => (b.time || 0) - (a.time || 0))
     feed.value = f.feed
     feedSummary.value = f.summary
+  } catch (e: any) {
+    loadError.value = humanizeApiError(e)
   } finally {
     loading.value = false
   }
+}
+
+async function reloadFeed() {
+  loading.value = true
+  await loadFeed()
 }
 
 onMounted(async () => {
@@ -108,8 +118,12 @@ onMounted(async () => {
   hasSites.value = (app.status?.totalSites ?? 0) > 0
   await loadFeed()
   loadCats()
-  // 到期自动抓一轮（后台）
-  api.triggerCrawl().catch(() => {})
+  // 到期自动抓一轮（后台）。不要每次进首页都触发：
+  // 十分钟内已经抓过就用现有 feed，避免反复回首页把爬虫一直拉起来。
+  const lastCrawl = app.status?.lastCrawl || 0
+  if (!lastCrawl || Date.now() / 1000 - lastCrawl > 600) {
+    api.triggerCrawl().catch(() => {})
+  }
 })
 
 // 监听订阅/站源变更信号，自动重载 Feed 和状态
@@ -273,7 +287,7 @@ function refresh() {
     <!-- 继续观看 -->
     <template v-if="loading">
       <div class="section-title">继续观看</div>
-      <SkeletonList type="card" :count="6" />
+      <SkeletonList type="wide" :count="6" />
     </template>
     <template v-else-if="history.length">
       <div class="section-title">
@@ -323,18 +337,26 @@ function refresh() {
       <span v-if="feedSummary" class="summary">{{ feedSummary }}</span>
       <span class="more" :class="{ updating }" @click="refresh">{{ updating ? `更新中 ${updatePct}%` : '更新 ›' }}</span>
     </div>
-    <VodGrid :vods="feed" :loading="loading" />
-    <div v-if="!loading && !feed.length" class="empty">
-      <template v-if="hasSites">
-        <p>暂无内容，正在拉取最新影片…</p>
-        <p class="hint">也可以点上方「点播」按分类浏览，或到「设置 → 内容更新 → 立即更新」</p>
-      </template>
-      <template v-else>
-        <p>暂无内容</p>
-        <p class="hint">可以进「设置」点「订阅」，一个链接同时导入点播 + 直播源</p>
-        <el-button type="primary" @click="router.push('/settings')">去订阅</el-button>
-      </template>
-    </div>
+    <ErrorState
+      v-if="loadError"
+      title="首页内容加载失败"
+      :message="loadError"
+      @retry="reloadFeed"
+    />
+    <template v-else>
+      <VodGrid :vods="feed" :loading="loading" hide-empty />
+      <div v-if="!loading && !feed.length" class="empty">
+        <template v-if="hasSites">
+          <p>暂无内容，正在拉取最新影片…</p>
+          <p class="hint">也可以点上方「点播」按分类浏览，或到「设置 → 内容更新 → 立即更新」</p>
+        </template>
+        <template v-else>
+          <p>暂无内容</p>
+          <p class="hint">可以进「设置」点「订阅」，一个链接同时导入点播 + 直播源</p>
+          <el-button type="primary" @click="router.push('/settings')">去订阅</el-button>
+        </template>
+      </div>
+    </template>
   </div>
 </template>
 
@@ -357,7 +379,7 @@ function refresh() {
   transition: all 0.14s;
 }
 .cat-chip:hover {
-  color: #fff;
+  color: var(--txt);
   background: var(--card-hi);
 }
 .more.updating {
@@ -408,7 +430,7 @@ function refresh() {
   border: 2px solid transparent;
 }
 .continue-item:hover .poster {
-  border-color: #fff;
+  border-color: var(--txt);
 }
 .poster img {
   width: 100%;

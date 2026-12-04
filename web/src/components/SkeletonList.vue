@@ -1,7 +1,7 @@
 <script setup lang="ts">
 defineProps<{
   count?: number
-  type?: 'channel' | 'search' | 'card'
+  type?: 'channel' | 'search' | 'card' | 'wide'
 }>()
 </script>
 
@@ -25,6 +25,14 @@ defineProps<{
     </div>
   </div>
   
+  <!-- 16:9 横版卡片骨架屏（首页「继续观看」等） -->
+  <div v-else-if="type === 'wide'" class="skeleton-wide">
+    <div v-for="n in (count ?? 6)" :key="n" class="skeleton-wide-item">
+      <div class="skeleton-wide-poster"></div>
+      <div class="skeleton-name"></div>
+    </div>
+  </div>
+
   <!-- 通用卡片骨架屏 -->
   <div v-else class="skeleton-cards">
     <div v-for="n in (count ?? 20)" :key="n" class="skeleton-card">
@@ -125,6 +133,22 @@ defineProps<{
   animation-delay: 0.4s;
 }
 
+/* 16:9 横版骨架：首页继续观看的真实布局 */
+.skeleton-wide {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+  gap: 16px;
+  padding: 0 24px;
+}
+.skeleton-wide-poster {
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  border-radius: var(--radius);
+  background: linear-gradient(90deg, var(--card) 25%, var(--card-hi) 50%, var(--card) 75%);
+  background-size: 200% 100%;
+  animation: shimmer 1.4s infinite;
+}
+
 /* 通用卡片骨架屏 */
 .skeleton-cards {
   display: grid;
@@ -168,6 +192,11 @@ defineProps<{
   
   .skeleton-cards {
     grid-template-columns: repeat(auto-fill, minmax(110px, 1fr));
+    gap: 10px;
+    padding: 0 12px;
+  }
+  .skeleton-wide {
+    grid-template-columns: repeat(2, 1fr);
     gap: 10px;
     padding: 0 12px;
   }

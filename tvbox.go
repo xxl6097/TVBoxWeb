@@ -18,9 +18,11 @@
 package tvbox
 
 import (
+	"compress/gzip"
 	"context"
 	"embed"
 	"fmt"
+	"io"
 	"io/fs"
 	"log"
 	"net/http"
@@ -265,8 +267,144 @@ func (s *Server) mountStatic() error {
 	if err != nil {
 		return fmt.Errorf("tvbox: 内嵌前端资源不可用: %w", err)
 	}
-	s.mux.Handle("/", http.FileServer(http.FS(sub)))
+	s.mux.Handle("/", staticMiddleware(http.FileServer(http.FS(sub))))
 	return nil
+}
+
+// staticMiddleware 给内嵌前端加两件基础设施：
+//  1. 按路径设置 Cache-Control：带 hash 的 /assets/* 一年 immutable，
+//     index.html 每次协商，避免发版后用户一直用旧壳；
+//  2. 对 JS/CSS/HTML/JSON/SVG 等文本资源做 gzip（未预压缩时），
+//     首屏约 1.6MB 的原始资源可以压到 1/4 左右。
+func staticMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		cw := &staticCacheWriter{ResponseWriter: w, cache: staticCacheControl(r.URL.Path)}
+		// Range 请求（媒体/分片）不压缩，避免破坏字节范围语义。
+		if r.Header.Get("Range") == "" && acceptsGzip(r) && compressibleStatic(r.URL.Path) {
+			cw.Header().Add("Vary", "Accept-Encoding")
+			gz := gzipPool.Get().(*gzip.Writer)
+			gz.Reset(cw)
+			gw := &gzipStaticWriter{ResponseWriter: cw, gz: gz}
+			next.ServeHTTP(gw, r)
+			if gw.wroteBody {
+				_ = gz.Close()
+			}
+			gzipPool.Put(gz)
+			return
+		}
+		next.ServeHTTP(cw, r)
+	})
+}
+
+// staticCacheWriter 只在成功响应上写缓存头；404 等错误不缓存，
+// 否则发版后旧 index.html 引用的已删除 hash 资源会被缓存一年。
+type staticCacheWriter struct {
+	http.ResponseWriter
+	cache     string
+	wroteHead bool
+}
+
+func (w *staticCacheWriter) WriteHeader(code int) {
+	if w.wroteHead {
+		return
+	}
+	w.wroteHead = true
+	if code >= 400 {
+		w.Header().Set("Cache-Control", "no-store")
+	} else if w.cache != "" {
+		w.Header().Set("Cache-Control", w.cache)
+	}
+	w.ResponseWriter.WriteHeader(code)
+}
+
+func (w *staticCacheWriter) Write(b []byte) (int, error) {
+	if !w.wroteHead {
+		w.WriteHeader(http.StatusOK)
+	}
+	return w.ResponseWriter.Write(b)
+}
+
+func (w *staticCacheWriter) Flush() {
+	if f, ok := w.ResponseWriter.(http.Flusher); ok {
+		f.Flush()
+	}
+}
+
+var gzipPool = sync.Pool{
+	New: func() any { return gzip.NewWriter(io.Discard) },
+}
+
+type gzipStaticWriter struct {
+	http.ResponseWriter
+	gz        *gzip.Writer
+	wroteHead bool
+	wroteBody bool
+}
+
+func (w *gzipStaticWriter) WriteHeader(code int) {
+	if w.wroteHead {
+		return
+	}
+	w.wroteHead = true
+	// 压缩后长度由 gzip 流决定，FileServer 预设的 Content-Length 必须去掉。
+	w.Header().Del("Content-Length")
+	w.Header().Set("Content-Encoding", "gzip")
+	w.ResponseWriter.WriteHeader(code)
+}
+
+func (w *gzipStaticWriter) Write(b []byte) (int, error) {
+	if !w.wroteHead {
+		w.WriteHeader(http.StatusOK)
+	}
+	w.wroteBody = true
+	return w.gz.Write(b)
+}
+
+// Flush 让 http.FileServer 的流式写入在需要时仍可用（静态资源目前用不到，
+// 但保留正确的接口行为，避免以后换 Handler 时静默丢数据）。
+func (w *gzipStaticWriter) Flush() {
+	_ = w.gz.Flush()
+	if f, ok := w.ResponseWriter.(http.Flusher); ok {
+		f.Flush()
+	}
+}
+
+func staticCacheControl(path string) string {
+	switch {
+	case strings.HasPrefix(path, "/assets/"):
+		return "public, max-age=31536000, immutable"
+	case path == "/" || path == "/index.html" || path == "/sw.js" || strings.HasSuffix(path, ".html"):
+		return "no-cache"
+	case strings.HasPrefix(path, "/icons/") || path == "/manifest.json":
+		return "public, max-age=86400"
+	default:
+		return "public, max-age=3600"
+	}
+}
+
+func compressibleStatic(path string) bool {
+	if path == "/" || strings.HasSuffix(path, "/") {
+		return true
+	}
+	switch strings.ToLower(filepath.Ext(path)) {
+	case ".html", ".js", ".mjs", ".css", ".json", ".svg", ".xml", ".txt", ".map", ".webmanifest":
+		return true
+	}
+	return false
+}
+
+func acceptsGzip(r *http.Request) bool {
+	for _, part := range strings.Split(r.Header.Get("Accept-Encoding"), ",") {
+		p := strings.TrimSpace(part)
+		if p == "gzip" || strings.HasPrefix(p, "gzip;") {
+			// 显式 q=0 表示客户端拒绝
+			if strings.Contains(p, "q=0") {
+				return false
+			}
+			return true
+		}
+	}
+	return false
 }
 
 // Handler 返回完整的 http.Handler（含全部 API 与内嵌前端）。

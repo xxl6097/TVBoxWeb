@@ -1,15 +1,19 @@
 <script setup lang="ts">
 import { ref, computed, onMounted } from 'vue'
 import { useRouter } from 'vue-router'
-import { api } from '@/api'
+import { api, humanizeApiError } from '@/api'
 import { useAppStore } from '@/stores/app'
 import type { HistItem } from '@/types'
 import TopBar from '@/components/TopBar.vue'
+import SkeletonList from '@/components/SkeletonList.vue'
+import ErrorState from '@/components/ErrorState.vue'
 import { autoSwitchAndPlay } from '@/utils/autoSwitchFlow'
 
 const router = useRouter()
 const app = useAppStore()
 const hist = ref<HistItem[]>([])
+const loading = ref(true)
+const loadError = ref('')
 const confirming = ref(false)
 const confirmDel = ref('')
 let confirmTimer = 0
@@ -18,14 +22,25 @@ let delTimer = 0
 onMounted(load)
 
 async function load() {
+  loading.value = true
+  loadError.value = ''
   // 网盘历史和点播历史分开存，这里合并展示（与首页「继续观看」一致），
   // 否则在网盘看过的片子在这儿也找不到。
-  const [all, wd, sites] = await Promise.all([
-    api.history(),
-    api.webdavHistory().catch(() => []),
-    // 失败给 null 而非 []：空数组是「一个站都没配」的合法结果
-    api.sites().catch(() => null)
-  ])
+  let all: HistItem[] = []
+  let wd: any[] = []
+  let sites: any[] | null = null
+  try {
+    ;[all, wd, sites] = await Promise.all([
+      api.history(),
+      api.webdavHistory().catch(() => []),
+      // 失败给 null 而非 []：空数组是「一个站都没配」的合法结果
+      api.sites().catch(() => null)
+    ])
+  } catch (e: any) {
+    loadError.value = humanizeApiError(e)
+    loading.value = false
+    return
+  }
   // 站源可能已被下线/换订阅，历史里的 siteKey 就不存在了。
   // 先记下现存 key，列表上标出来，别让用户点进去才看到「站源不存在」。
   if (Array.isArray(sites)) {
@@ -48,6 +63,7 @@ async function load() {
       time: x.time || 0
     } as HistItem))
   hist.value = [...normal, ...wdItems].sort((a, b) => (b.time || 0) - (a.time || 0))
+  loading.value = false
 }
 
 
@@ -183,6 +199,14 @@ function clearAll() {
       </el-button>
     </div>
 
+    <SkeletonList v-if="loading" type="search" :count="6" />
+    <ErrorState
+      v-else-if="loadError"
+      title="历史记录加载失败"
+      :message="loadError"
+      @retry="load"
+    />
+    <template v-else>
     <div v-if="hist.length" class="list">
       <template v-for="g in groups" :key="g.label">
         <div class="group-title">{{ g.label }} <span class="group-count">{{ g.items.length }} 条</span></div>
@@ -195,7 +219,8 @@ function clearAll() {
           @click="open(h)"
         >
           <div class="thumb">
-            <img :src="h.pic" :alt="h.name" loading="lazy" />
+            <img v-if="h.pic" :src="h.pic" :alt="h.name" loading="lazy" />
+            <span v-else class="thumb-ph" aria-hidden="true">🎬</span>
             <div v-if="isDead(h)" class="dead-badge">源已失效</div>
           </div>
           <div class="info">
@@ -225,6 +250,7 @@ function clearAll() {
       <p class="empty-sub">可以去「首页」挑一部开始观看</p>
       <el-button type="primary" @click="router.push('/')">去首页</el-button>
     </div>
+    </template>
   </div>
 </template>
 
@@ -283,6 +309,15 @@ function clearAll() {
   width: 100%;
   height: 100%;
   object-fit: cover;
+}
+.thumb-ph {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 28px;
+  opacity: 0.5;
 }
 .info {
   flex: 1;

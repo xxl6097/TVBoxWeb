@@ -2,6 +2,7 @@
 import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { authState, login } from '@/auth'
+import { getAuthToken, setAuthToken } from '@/api'
 
 const router = useRouter()
 const route = useRoute()
@@ -16,6 +17,8 @@ const userEl = ref<HTMLInputElement>()
 const passEl = ref<HTMLInputElement>()
 // 版本号：排查「用户说的是旧版本问题」时，登录页就能看到，很省事
 const appVersion = ref('')
+// 本机是否保存了访问口令。口令输错会让所有 API 401，登录页必须留一个自救入口。
+const hasToken = ref(!!getAuthToken())
 // 服务端限流的倒计时（秒）。>0 时禁用提交按钮。
 // 没有这个的话，用户被限流后只会一直点「进入」，反而让冷却越攒越长。
 const cooldown = ref(0)
@@ -94,6 +97,13 @@ async function submit() {
   } finally {
     loading.value = false
   }
+}
+
+function clearToken() {
+  setAuthToken('')
+  hasToken.value = false
+  errMsg.value = ''
+  window.location.reload()
 }
 
 onUnmounted(() => {
@@ -177,6 +187,12 @@ onUnmounted(() => {
           <p v-if="errMsg" class="err" role="alert">{{ errMsg }}</p>
         </transition>
 
+        <p v-if="hasToken" class="token-hint">
+          本机保存了访问口令。如果口令错误导致所有接口 401，可以
+          <button type="button" class="token-clear" @click="clearToken">清除口令</button>
+          后重试。
+        </p>
+
         <button class="submit" type="submit" :disabled="!canSubmit">
           <span v-if="cooldown > 0">{{ cooldown }} 秒后可重试</span>
           <span v-else-if="!loading">进入</span>
@@ -205,10 +221,13 @@ onUnmounted(() => {
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  padding: 24px;
+  padding: calc(24px + env(safe-area-inset-top, 0px)) 24px calc(24px + env(safe-area-inset-bottom, 0px));
   background: var(--bg);
   color: var(--txt);
-  overflow: hidden;
+  /* 手机上弹出键盘会压缩可视高度，必须允许滚动，否则「进入」按钮被键盘挡住 */
+  overflow-x: hidden;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
 }
 
 /* ===== 背景光晕 ===== */
@@ -392,6 +411,23 @@ onUnmounted(() => {
 }
 .err-enter-active, .err-leave-active { transition: opacity 0.18s, transform 0.18s; }
 .err-enter-from, .err-leave-to { opacity: 0; transform: translateY(-4px); }
+
+.token-hint {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--dim);
+  text-align: center;
+}
+.token-clear {
+  border: none;
+  background: none;
+  padding: 0;
+  color: var(--selected);
+  font-size: inherit;
+  text-decoration: underline;
+  cursor: pointer;
+}
 
 .submit {
   position: relative;

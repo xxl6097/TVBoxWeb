@@ -7,6 +7,7 @@ import type { Vod } from '@/types'
 import TopBar from '@/components/TopBar.vue'
 import VodGrid from '@/components/VodGrid.vue'
 import SkeletonList from '@/components/SkeletonList.vue'
+import ErrorState from '@/components/ErrorState.vue'
 
 const route = useRoute()
 const router = useRouter()
@@ -16,6 +17,7 @@ const kw = ref('')
 const results = ref<Vod[]>([])
 const searching = ref(false)
 const searched = ref(false)
+const searchError = ref('')
 const keywords = ref<string[]>([])
 const hotKeywords = ref<string[]>([])
 const siteInfo = ref('')
@@ -94,7 +96,15 @@ async function doSearch(k?: string) {
   }
   kw.value = word
   lastSearched = word
+  // 把关键词写进 URL：从详情返回或刷新时还能恢复这次搜索。
+  // 先同步 lastSearched，路由 watch 看到同一个词就不会重复搜。
+  if (String(route.query.kw || '') !== word) {
+    router.replace({ query: { ...route.query, kw: word } })
+  }
   sugg.value = []
+  results.value = []
+  siteInfo.value = ''
+  searchError.value = ''
   searching.value = true
   searched.value = true
   // 取消上一次未完成的搜索，避免旧结果覆盖新结果
@@ -109,7 +119,7 @@ async function doSearch(k?: string) {
     keywords.value = await api.pushKeyword(word)
   } catch (e: any) {
     if (e?.name === 'AbortError') return
-    app.showTip('搜索失败：' + humanizeApiError(e))
+    searchError.value = humanizeApiError(e)
   } finally {
     if (searchAbort === ctrl) {
       searchAbort = null
@@ -122,7 +132,14 @@ function clearKw() {
   kw.value = ''
   results.value = []
   searched.value = false
+  searchError.value = ''
   sugg.value = []
+  // 清空时把 URL 里的 kw 也去掉，避免刷新后又把旧词搜回来
+  if (route.query.kw !== undefined) {
+    const q = { ...route.query }
+    delete q.kw
+    router.replace({ query: q })
+  }
 }
 
 function clearKeywords() {
@@ -228,8 +245,14 @@ function onInput() {
         <span v-if="siteInfo" class="count">{{ siteInfo }}</span>
         <span v-if="results.length" class="count">共 {{ results.length }} 条</span>
       </div>
-      <!-- 加载中：骨架屏 -->
-      <SkeletonList v-if="searching" type="search" :count="10" />
+      <!-- 加载中：骨架屏（真实结果是海报网格，别再用横向列表骨架） -->
+      <SkeletonList v-if="searching" type="card" :count="12" />
+      <ErrorState
+        v-else-if="searchError"
+        title="搜索失败"
+        :message="searchError"
+        @retry="doSearch()"
+      />
       <!-- 搜索结果 -->
       <div v-else-if="results.length">
         <div v-for="[site, vods] in grouped" :key="site" class="group">
@@ -237,7 +260,9 @@ function onInput() {
           <VodGrid :vods="vods" />
         </div>
       </div>
-      <div v-else class="empty">没有搜到结果（站源可能已失效，或需要爬虫运行时）</div>
+      <div v-else class="empty">
+        没有搜到结果，可以换个关键词，或到「设置 → 站源」检查源是否可用。
+      </div>
     </div>
   </div>
 </template>
@@ -278,8 +303,9 @@ function onInput() {
   gap: 6px;
 }
 .chip.hot {
-  color: #ffb74d;
-  border: 1px solid rgba(255, 183, 77, 0.3);
+  color: var(--selected);
+  border: 1px solid var(--selected);
+  background: transparent;
 }
 .chip-text {
   cursor: pointer;

@@ -15,6 +15,8 @@ const props = defineProps<{
   virtualThreshold?: number
   /** 可视区上下多渲染几行，滚动时更跟手 */
   overscan?: number
+  /** 由页面自己渲染更具体的空态时，隐藏组件内置空态 */
+  hideEmpty?: boolean
 }>()
 
 const router = useRouter()
@@ -191,7 +193,7 @@ onUnmounted(() => {
     </div>
   </div>
 
-  <div v-else class="empty">暂无内容，可以切换分类或站源</div>
+  <div v-else-if="!hideEmpty" class="empty">暂无内容，可以切换分类或站源</div>
 </template>
 
 <style scoped>

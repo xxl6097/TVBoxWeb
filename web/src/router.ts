@@ -57,16 +57,38 @@ const router = createRouter({
     { path: '/settings', name: 'settings', component: () => import('@/views/SettingsView.vue') },
     { path: '/webdav', name: 'webdav', component: () => import('@/views/WebdavView.vue') },
     { path: '/direct', name: 'direct', component: () => import('@/views/DirectView.vue') },
-    { path: '/metrics', name: 'metrics', component: () => import('@/views/MetricsView.vue') }
+    { path: '/metrics', name: 'metrics', component: () => import('@/views/MetricsView.vue') },
+    // 未知路径不要留白页：回到首页（旧书签/手输错地址都能兜住）
+    { path: '/:pathMatch(.*)*', redirect: '/' }
   ]
 })
+
+const PAGE_TITLES: Record<string, string> = {
+  login: '登录',
+  home: '首页',
+  vod: '点播',
+  detail: '详情',
+  search: '搜索',
+  play: '播放',
+  live: '直播',
+  collect: '收藏',
+  history: '历史',
+  settings: '设置',
+  webdav: '网盘',
+  direct: '直连播放',
+  metrics: '性能监控'
+}
 
 /**
  * 登录守卫：除登录页外，所有页面都要先确认会话。
  * ensureSession() 内部有一次性的结果缓存，正常翻页不会每次都打接口。
  */
 router.beforeResolve(() => beginLoad())
-router.afterEach(() => endLoad())
+router.afterEach((to) => {
+  endLoad()
+  const t = PAGE_TITLES[String(to.name || '')]
+  document.title = t ? `${t} · 夜帧影视` : '夜帧影视'
+})
 router.onError(() => endLoad())
 
 router.beforeEach(async (to) => {

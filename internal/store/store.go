@@ -229,6 +229,22 @@ func Restore(raw []byte) error {
 	if err := json.Unmarshal(raw, d); err != nil {
 		return fmt.Errorf("备份文件不是合法 JSON：%w", err)
 	}
+	// 防止把任意 JSON（例如 {}）当成备份导入，导致整站配置被清空。
+	// 正常快照由 Snapshot 生成，至少会包含这些字段中的一个。
+	var probe map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &probe); err != nil || len(probe) == 0 {
+		return fmt.Errorf("备份文件为空或格式不正确")
+	}
+	recognized := false
+	for _, k := range []string{"cfgText", "cfgUrl", "cfgCustom", "subName", "hist", "fav", "webdavList", "favGroups", "liveUrl", "epgUrl", "directList"} {
+		if _, ok := probe[k]; ok {
+			recognized = true
+			break
+		}
+	}
+	if !recognized {
+		return fmt.Errorf("备份文件格式不正确：这不是夜帧影视的备份")
+	}
 	if d.WebdavScan == nil {
 		d.WebdavScan = map[string][]model.WebdavVod{}
 	}

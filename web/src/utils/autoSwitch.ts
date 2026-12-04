@@ -240,7 +240,7 @@ export function buildPlayQuery(t: SwitchTarget, posMs: number) {
     name: t.vod.name,
     pic: t.vod.pic || '',
     siteName: t.siteName,
-    from: '',
+    from: t.line.name,
     epIndex: String(t.epIndex),
     vodTitle: t.vod.name,
     lineIdx: '0',

@@ -90,7 +90,7 @@ function play(u?: string) {
 }
 .recent-item:hover {
   background: var(--card);
-  color: #fff;
+  color: var(--txt);
 }
 
 /* ===== 移动端响应式 ===== */

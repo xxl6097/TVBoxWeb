@@ -15,7 +15,24 @@ const router = useRouter()
 const route = useRoute()
 
 const booting = ref(true)
-const agreed = ref(false)
+// 先用本地缓存兜底：已同意过的用户即使 /api/privacy 慢，也不会在启动后
+// 先闪一下隐私政策弹窗（服务端返回后再以服务端为准）。
+const PRIVACY_CACHE_KEY = 'yz_privacy_agreed'
+function readPrivacyCache(): boolean {
+  try {
+    return localStorage.getItem(PRIVACY_CACHE_KEY) === '1'
+  } catch {
+    return false
+  }
+}
+function writePrivacyCache(v: boolean) {
+  try {
+    localStorage.setItem(PRIVACY_CACHE_KEY, v ? '1' : '0')
+  } catch {
+    /* 隐私模式忽略 */
+  }
+}
+const agreed = ref(readPrivacyCache())
 const refused = ref(false)
 
 // 已登录后才拉业务数据（未登录时这些接口会 401，没必要打）
@@ -26,9 +43,10 @@ async function loadAuthedData() {
     .privacy()
     .then((p) => {
       agreed.value = p.agreed
+      writePrivacyCache(p.agreed)
     })
     .catch(() => {
-      // 取不到隐私设置时不拦人，直接放行
+      // 取不到隐私设置时不拦人，直接放行（本地缓存只用于避免闪烁）
       agreed.value = true
     })
   await Promise.all([statusP, privacyP])
@@ -124,6 +142,7 @@ async function agree() {
     /* ignore */
   }
   agreed.value = true
+  writePrivacyCache(true)
   await app.loadStatus()
 }
 

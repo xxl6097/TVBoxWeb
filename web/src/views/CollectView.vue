@@ -6,12 +6,16 @@ import { api, humanizeApiError } from '@/api'
 import { useAppStore } from '@/stores/app'
 import type { FavItem, FavGroup } from '@/types'
 import TopBar from '@/components/TopBar.vue'
+import SkeletonList from '@/components/SkeletonList.vue'
+import ErrorState from '@/components/ErrorState.vue'
 
 const router = useRouter()
 const app = useAppStore()
 const favs = ref<FavItem[]>([])
 const groups = ref<Array<FavGroup & { count: number }>>([])
 const defaultCount = ref(0)
+const loading = ref(true)
+const loadError = ref('')
 const selectedGroupId = ref<string | null>(null) // null=全部, ''=未分组, 'xxx'=指定分组
 const moveMenuFav = ref<FavItem | null>(null)
 
@@ -29,13 +33,21 @@ const importInput = ref<HTMLInputElement | null>(null)
 onMounted(load)
 
 async function load() {
-  favs.value = await api.favorites()
-  const r = await api.favGroups()
-  groups.value = r.groups.map(g => ({ ...g, count: g.count ?? 0 }))
-  defaultCount.value = r.defaultCount
-  // 清理已不存在的选中项
-  const validKeys = new Set(favs.value.map(f => f.siteKey + '|' + f.vodId))
-  selectedKeys.value = new Set([...selectedKeys.value].filter(k => validKeys.has(k)))
+  loading.value = true
+  loadError.value = ''
+  try {
+    favs.value = await api.favorites()
+    const r = await api.favGroups()
+    groups.value = r.groups.map(g => ({ ...g, count: g.count ?? 0 }))
+    defaultCount.value = r.defaultCount
+    // 清理已不存在的选中项
+    const validKeys = new Set(favs.value.map(f => f.siteKey + '|' + f.vodId))
+    selectedKeys.value = new Set([...selectedKeys.value].filter(k => validKeys.has(k)))
+  } catch (e: any) {
+    loadError.value = humanizeApiError(e)
+  } finally {
+    loading.value = false
+  }
 }
 
 const filteredFavs = computed<FavItem[]>(() => {
@@ -265,7 +277,14 @@ async function onImportFile(e: Event) {
 <template>
   <div class="page" @click="moveMenuFav = null">
     <TopBar />
-    <div class="collect-layout">
+    <SkeletonList v-if="loading" type="card" :count="12" />
+    <ErrorState
+      v-else-if="loadError"
+      title="收藏加载失败"
+      :message="loadError"
+      @retry="load"
+    />
+    <div v-else class="collect-layout">
       <!-- 左侧分组导航 -->
       <div class="sidebar">
         <div class="sidebar-title">收藏分组</div>
@@ -352,7 +371,8 @@ async function onImportFile(e: Event) {
             @dragend="onDragEnd"
           >
             <div class="poster" @click="batchMode ? toggleSelect(f) : open(f)">
-              <img :src="f.pic" :alt="f.name" loading="lazy" />
+              <img v-if="f.pic" :src="f.pic" :alt="f.name" loading="lazy" />
+              <span v-else class="poster-ph" aria-hidden="true">🎬</span>
               <!-- 批量选择勾选框 -->
               <div v-if="batchMode" class="check-box" :class="{ checked: isSelected(f) }">
                 <span v-if="isSelected(f)">✓</span>
@@ -572,8 +592,17 @@ async function onImportFile(e: Event) {
   border: 2px solid transparent;
   transition: border-color 0.15s;
 }
-.item:hover .poster { border-color: rgba(255,255,255,0.5); }
+.item:hover .poster { border-color: var(--sub); }
 .poster img { width: 100%; height: 100%; object-fit: cover; }
+.poster-ph {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 32px;
+  opacity: 0.5;
+}
 
 .item-overlay {
   position: absolute;
@@ -682,7 +711,9 @@ async function onImportFile(e: Event) {
     background: rgba(64,158,255,0.1);
   }
   .group-item.active::before { display: none; }
-  .group-actions { display: none !important; }
+  /* 触屏没有 hover：分组的管理入口必须常显，否则手机上无法重命名/删除 */
+  .group-actions { display: flex !important; gap: 2px; margin-left: 4px; }
+  .group-action { width: 28px; height: 28px; font-size: 14px; }
 
   .group-add {
     flex-shrink: 0;

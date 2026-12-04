@@ -137,6 +137,12 @@ func TestSnapshotRestoreReset(t *testing.T) {
 	if err := Restore([]byte("not json")); err == nil {
 		t.Fatal("非法备份文件应被拒绝")
 	}
+	if err := Restore([]byte("{}")); err == nil {
+		t.Fatal("空对象不能当成备份导入，否则会清空整站数据")
+	}
+	if err := Restore([]byte(`{"foo":"bar"}`)); err == nil {
+		t.Fatal("不含任何已知字段的 JSON 应被拒绝")
+	}
 }
 
 func TestConcurrentFlushDoesNotCorrupt(t *testing.T) {

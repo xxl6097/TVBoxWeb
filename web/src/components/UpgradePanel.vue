@@ -391,13 +391,14 @@ function formatMarkdown(text: string): string {
 
 /* 主要（立即升级） */
 .up-btn-primary {
-  background: #fff;
-  color: #141218;
-  border-color: #fff;
+  background: var(--txt);
+  color: var(--bg);
+  border-color: var(--txt);
 }
 .up-btn-primary:hover:not(:disabled) {
-  background: #e2e2e2;
-  border-color: #e2e2e2;
+  background: var(--txt);
+  border-color: var(--txt);
+  filter: brightness(0.92);
 }
 
 /* 确认态（红色高亮，可点击） */
@@ -550,7 +551,7 @@ function formatMarkdown(text: string): string {
 }
 .up-bar-fill {
   height: 100%;
-  background: #fff;
+  background: var(--txt);
   border-radius: 2px;
   transition: width 0.4s ease;
 }

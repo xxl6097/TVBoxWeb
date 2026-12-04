@@ -221,7 +221,7 @@ const maxPathCount = computed(() => {
 .m-value {
   font-size: 26px;
   font-weight: 700;
-  color: #fff;
+  color: var(--txt);
 }
 .m-value.small {
   font-size: 22px;
