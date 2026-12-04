@@ -9,12 +9,14 @@ import { authState, ensureSession } from '@/auth'
 import { routeLoading } from '@/router'
 import TipToast from '@/components/TipToast.vue'
 import PrivacyPanel from '@/components/PrivacyPanel.vue'
+import { initSpatialNav } from '@/composables/useSpatialNav'
 
 const app = useAppStore()
 const router = useRouter()
 const route = useRoute()
 
 const booting = ref(true)
+let disposeSpatialNav: (() => void) | null = null
 // 先用本地缓存兜底：已同意过的用户即使 /api/privacy 慢，也不会在启动后
 // 先闪一下隐私政策弹窗（服务端返回后再以服务端为准）。
 const PRIVACY_CACHE_KEY = 'yz_privacy_agreed'
@@ -108,6 +110,7 @@ function onTouchEnd(e: TouchEvent) {
 }
 
 onMounted(async () => {
+  disposeSpatialNav = initSpatialNav()
   applyTheme()
   watchSystemTheme()
 
@@ -135,6 +138,7 @@ onMounted(async () => {
 })
 
 onUnmounted(() => {
+  disposeSpatialNav?.()
   window.removeEventListener('touchstart', onTouchStart)
   window.removeEventListener('touchmove', onTouchMove)
   window.removeEventListener('touchend', onTouchEnd)

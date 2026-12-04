@@ -6,6 +6,8 @@ import { api, humanizeApiError, getAuthToken, setAuthToken } from '@/api'
 import { getTheme, setTheme, type ThemeMode } from '@/theme'
 import { useAppStore } from '@/stores/app'
 import { authState, logout } from '@/auth'
+import { tvModeEnabled, setTvMode } from '@/composables/useSpatialNav'
+import { canInstall, isStandalone, isIOS, promptInstall } from '@/pwa'
 import type { Site, WebdavSource, WebdavEntry } from '@/types'
 import TopBar from '@/components/TopBar.vue'
 import UpgradePanel from '@/components/UpgradePanel.vue'
@@ -16,10 +18,34 @@ const router = useRouter()
 // ===== 访问口令（服务端 -token 开启后必须一致）=====
 const authTokenInput = ref(getAuthToken())
 const themeMode = ref<ThemeMode>(getTheme())
+const tvMode = ref(tvModeEnabled.value)
 function changeTheme(m: ThemeMode) {
   themeMode.value = m
   setTheme(m)
   app.showTip('外观已切换')
+}
+async function installApp() {
+  if (isStandalone.value) {
+    app.showTip('已经在独立应用模式中运行')
+    return
+  }
+  if (canInstall.value) {
+    const accepted = await promptInstall()
+    if (accepted) app.showTip('正在安装到桌面…')
+    return
+  }
+  if (isIOS) {
+    app.showTip('Safari：点底部分享按钮 → 添加到主屏幕')
+    return
+  }
+  app.showTip('当前浏览器没有提供安装入口，可用浏览器菜单「安装应用 / 添加到主屏幕」')
+}
+
+function changeTvMode(v: boolean | string | number) {
+  const on = !!v
+  tvMode.value = on
+  setTvMode(on)
+  app.showTip(on ? '已开启大屏遥控模式：方向键移动，Enter 确认，Backspace 返回' : '已关闭大屏遥控模式')
 }
 async function saveAuthToken() {
   const next = authTokenInput.value.trim()
@@ -854,6 +880,22 @@ async function clearHistory() {
                 >{{ t.n }}</span>
               </span>
             </div>
+            <div class="sdiv"></div>
+            <div class="srow">
+              <div class="srow-left">
+                <span class="srow-title">大屏遥控模式</span>
+                <span class="srow-dim">方向键移动焦点 · Enter 确认 · Backspace 返回</span>
+              </div>
+              <el-switch :model-value="tvMode" @change="changeTvMode" />
+            </div>
+            <template v-if="!isStandalone">
+              <div class="sdiv"></div>
+              <div class="srow srow-clickable" @click="installApp">
+                <span class="srow-title">安装到桌面</span>
+                <span class="srow-val">{{ canInstall ? '可安装为独立应用' : (isIOS ? 'Safari 添加到主屏幕' : '使用浏览器菜单安装') }}</span>
+                <span class="arrow">›</span>
+              </div>
+            </template>
             <div class="sdiv"></div>
             <div class="srow srow-clickable" @click="exportBackup()">
               <span class="srow-title">导出备份</span>

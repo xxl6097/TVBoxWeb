@@ -58,6 +58,17 @@ html.light body { background: var(--bg); color: var(--txt); }
   border-radius: 3px;
 }
 
+/* 大屏遥控模式：焦点必须在几米外也看得清 */
+body.tv-mode :focus {
+  outline: 3px solid var(--selected) !important;
+  outline-offset: 3px;
+}
+body.tv-mode .vod-card:focus .poster,
+body.tv-mode .agg-card:focus .agg-poster {
+  border-color: var(--selected);
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--selected) 35%, transparent);
+}
+
 html,
 body,
 #app {
