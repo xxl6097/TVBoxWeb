@@ -5,6 +5,7 @@ import { api, humanizeApiError, proxied } from '@/api'
 import { useAppStore } from '@/stores/app'
 import { usePlayerStore } from '@/stores/player'
 import { fmtSize } from '@/utils/format'
+import { findSidecarSub, dirOf } from '@/utils/webdavSub'
 import type { WebdavSource, WebdavVod, WebdavEntry, WebdavEp, WdHistory } from '@/types'
 import TopBar from '@/components/TopBar.vue'
 
@@ -232,44 +233,10 @@ function stripExt(name: string): string {
 }
 
 // ---------- 同目录字幕 / 下载 ----------
-const SUB_EXTS = ['.srt', '.vtt', '.ass', '.ssa']
-
-function decodeName(s: string): string {
-  try { return decodeURIComponent(s) } catch { return s }
-}
-
-function baseOf(nameOrUrl: string): string {
-  const n = decodeName(nameOrUrl.split('/').pop() || '')
-  const dot = n.lastIndexOf('.')
-  return (dot > 0 ? n.slice(0, dot) : n).trim().toLowerCase()
-}
-
-function subScore(name: string): number {
-  const n = decodeName(name).toLowerCase()
-  let s = 0
-  if (/chs|zh|中文|简体|中字/.test(n)) s += 4
-  if (/cht|繁体|繁體/.test(n)) s += 2
-  if (/eng|english|英文/.test(n)) s += 1
-  return s
-}
-
-function findSidecarSub(entries: WebdavEntry[], videoUrl: string): WebdavEntry | null {
-  const base = baseOf(videoUrl)
-  if (!base) return null
-  const candidates = entries
-    .filter((e) => !e.isDir && SUB_EXTS.includes(e.name.slice(e.name.lastIndexOf('.')).toLowerCase()))
-    .filter((e) => {
-      const sb = baseOf(e.name)
-      return sb === base || sb.startsWith(base + '.') || sb.startsWith(base + '_') || sb.startsWith(base + '-')
-    })
-    .sort((a, b) => subScore(b.name) - subScore(a.name))
-  return candidates[0] || null
-}
-
 /** 播放前尝试加载同目录字幕；失败/超时都不影响播放。 */
 async function loadSidecarSub(src: WebdavSource, dir: string, videoUrl: string, auth: string) {
   try {
-    const listDir = dir || videoUrl.replace(/[?#].*$/, '').replace(/\/[^/]*$/, '')
+    const listDir = dir || dirOf(videoUrl)
     if (!listDir) return
     const entries = await api.webdavList(src, listDir)
     const sub = findSidecarSub(entries, videoUrl)

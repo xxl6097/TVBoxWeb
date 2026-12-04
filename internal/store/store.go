@@ -1131,10 +1131,10 @@ func SaveDeadKeys(keys []string) { mu.Lock(); data.DeadKeys = keys; mu.Unlock();
 
 // ---------- 首启同意与引导 ----------
 
-func PrivacyAgreed() bool { mu.RLock(); defer mu.RUnlock(); return data.PrivacyAgreed }
-func SetPrivacyAgreed()   { mu.Lock(); data.PrivacyAgreed = true; mu.Unlock(); flush() }
-func GuideDone() bool     { mu.RLock(); defer mu.RUnlock(); return data.GuideDone }
-func SetGuideDone()       { mu.Lock(); data.GuideDone = true; mu.Unlock(); flush() }
+func PrivacyAgreed() bool     { mu.RLock(); defer mu.RUnlock(); return data.PrivacyAgreed }
+func SetPrivacyAgreed(v bool) { mu.Lock(); data.PrivacyAgreed = v; mu.Unlock(); flush() }
+func GuideDone() bool         { mu.RLock(); defer mu.RUnlock(); return data.GuideDone }
+func SetGuideDone()           { mu.Lock(); data.GuideDone = true; mu.Unlock(); flush() }
 
 // ---------- 直连播放 ----------
 

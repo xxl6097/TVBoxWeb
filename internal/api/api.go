@@ -1794,12 +1794,16 @@ func hPrivacy(w http.ResponseWriter, r *http.Request) {
 		ok(w, map[string]any{"agreed": store.PrivacyAgreed(), "guideDone": store.GuideDone()})
 	case http.MethodPost:
 		var req struct {
-			Agree bool `json:"agree"`
-			Guide bool `json:"guide"`
+			Agree  bool `json:"agree"`
+			Guide  bool `json:"guide"`
+			Revoke bool `json:"revoke"`
 		}
 		_ = body(r, &req)
 		if req.Agree {
-			store.SetPrivacyAgreed()
+			store.SetPrivacyAgreed(true)
+		}
+		if req.Revoke {
+			store.SetPrivacyAgreed(false)
 		}
 		if req.Guide {
 			store.SetGuideDone()

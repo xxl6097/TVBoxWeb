@@ -185,6 +185,21 @@ func TestSnapshotRedacted(t *testing.T) {
 	}
 }
 
+func TestPrivacyAgreeRevoke(t *testing.T) {
+	initTemp(t)
+	if PrivacyAgreed() {
+		t.Fatal("初始状态应为未同意")
+	}
+	SetPrivacyAgreed(true)
+	if !PrivacyAgreed() {
+		t.Fatal("应记录为已同意")
+	}
+	SetPrivacyAgreed(false)
+	if PrivacyAgreed() {
+		t.Fatal("撤回后应恢复未同意")
+	}
+}
+
 func TestConcurrentFlushDoesNotCorrupt(t *testing.T) {
 	dir := t.TempDir()
 	p := filepath.Join(dir, "store.json")

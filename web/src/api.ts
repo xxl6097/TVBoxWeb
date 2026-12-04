@@ -417,7 +417,7 @@ export const api = {
   directList: () => get<string[]>('/direct'),
   pushDirect: (url: string) => post('/direct', { url }),
   privacy: () => get<{ agreed: boolean; guideDone: boolean }>('/privacy'),
-  setPrivacy: (agree?: boolean, guide?: boolean) => post('/privacy', { agree, guide }),
+  setPrivacy: (agree?: boolean, guide?: boolean, revoke?: boolean) => post('/privacy', { agree, guide, revoke }),
 
   backup: (redact = false) => get<Record<string, unknown>>(redact ? '/backup?redact=1' : '/backup'),
   restore: (data: unknown) => post('/restore', data),

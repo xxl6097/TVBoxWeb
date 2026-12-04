@@ -8,6 +8,7 @@ import { fmtMs } from '@/utils/format'
 import { fromHlsLevels, labelOfLevel, labelOf, AUTO, TOP, QLevel } from '@/utils/quality'
 import { usePlayerSubtitles } from '@/composables/usePlayerSubtitles'
 import { usePlayerGestures } from '@/composables/usePlayerGestures'
+import { findSidecarSub, dirOf } from '@/utils/webdavSub'
 import PlayerSettingsPanel from '@/components/player/PlayerSettingsPanel.vue'
 import EpisodeDrawer from '@/components/player/EpisodeDrawer.vue'
 
@@ -78,6 +79,10 @@ let sleepTimer = 0
 // 后台系统能力：Media Session 锁屏控制 + Wake Lock 防熄屏
 let wakeLock: any = null
 let mediaSessionReady = false
+
+// 当前外挂字幕是否由「网盘同目录自动匹配」加载；切集时只有自动字幕才需要重载
+const autoSidecar = ref(false)
+let sidecarToken = 0
 
 const videoEl = ref<HTMLVideoElement>()
 let hls: any | null = null
@@ -469,6 +474,7 @@ onMounted(async () => {
   const preSub = player.takePreloadSub()
   if (preSub.text) {
     setExternalSub(preSub.text, preSub.label || '同目录字幕')
+    autoSidecar.value = true
     app.showTip('已自动加载同目录字幕')
   }
   await safeResolve()
@@ -1632,6 +1638,11 @@ async function switchEpisode(delta: number) {
     app.showTip(delta > 0 ? '已经是最后一个了' : '已经是第一个了')
     return
   }
+  // 自动匹配的同目录字幕属于上一集，切集时清掉；用户手动选的字幕保持原逻辑。
+  if (autoSidecar.value) {
+    removeExternalSub()
+    autoSidecar.value = false
+  }
   destroyPlayer()
   // 上一集的外挂 <track> 必须从 video 上摘掉：destroyPlayer 只是改了 src，
   // <track> 是挂在 video 元素上的子节点，不会跟着换源消失。
@@ -1666,6 +1677,50 @@ async function switchEpisode(delta: number) {
   resolving.value = true
   await safeResolve()
   initPlayer()
+  // 网盘剧切换分集后，重新匹配新一集的同目录字幕
+  if (player.wdSrcId && !isLive && !externalSubActive.value) void loadWebdavSidecarFor(ep.url)
+}
+
+/** 网盘切集后按当前分集重新找同目录字幕。 */
+async function loadWebdavSidecarFor(videoUrl: string) {
+  if (!player.wdSrcId) return
+  const token = ++sidecarToken
+  try {
+    const sources = await api.webdavSources()
+    const src = sources.find((s) => s.id === player.wdSrcId)
+    if (!src) return
+    const entries = await api.webdavList(src, player.wdDir || dirOf(videoUrl))
+    if (token !== sidecarToken) return
+    const sub = findSidecarSub(entries, videoUrl)
+    if (!sub) return
+    const res = await fetch(proxied(sub.href, player.header?.auth || ''))
+    if (!res.ok) return
+    const text = await res.text()
+    if (token !== sidecarToken || !text.trim()) return
+    setExternalSub(text, sub.name)
+    autoSidecar.value = true
+    app.showTip('已加载同目录字幕：' + sub.name)
+  } catch {
+    /* 字幕加载失败不影响播放 */
+  }
+}
+
+function onSubFileManual(e: Event) {
+  autoSidecar.value = false
+  sidecarToken++
+  onSubFile(e)
+}
+
+function promptSubUrlManual() {
+  autoSidecar.value = false
+  sidecarToken++
+  promptSubUrl()
+}
+
+function removeSubManual() {
+  autoSidecar.value = false
+  sidecarToken++
+  removeExternalSub()
 }
 
 function goBack() {
@@ -2174,9 +2229,9 @@ onUnmounted(() => {
       :global-outro-skip="globalOutroSkip"
       @choose-level="chooseLevel"
       @switch-line="switchLine"
-      @sub-file="onSubFile"
-      @sub-url="promptSubUrl"
-      @remove-sub="removeExternalSub"
+      @sub-file="onSubFileManual"
+      @sub-url="promptSubUrlManual"
+      @remove-sub="removeSubManual"
       @choose-sub-track="switchSubtitle"
       @choose-audio="chooseAudioTrack"
       @sleep-timer="setSleepTimer"
@@ -2402,9 +2457,9 @@ onUnmounted(() => {
       :global-outro-skip="globalOutroSkip"
       @choose-level="chooseLevel"
       @switch-line="switchLine"
-      @sub-file="onSubFile"
-      @sub-url="promptSubUrl"
-      @remove-sub="removeExternalSub"
+      @sub-file="onSubFileManual"
+      @sub-url="promptSubUrlManual"
+      @remove-sub="removeSubManual"
       @choose-sub-track="switchSubtitle"
       @choose-audio="chooseAudioTrack"
       @sleep-timer="setSleepTimer"
