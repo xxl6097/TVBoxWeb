@@ -68,7 +68,10 @@ check(/<nav class="tree">/.test(tpl), '抽屉里有一级/二级/三级分组树
 check(/class="ch-list"/.test(tpl), '抽屉里有频道纵向列表')
 check(/function pick1\(/.test(src) && /function pick2\(/.test(src) && /function pick3\(/.test(src), '三级分组选择齐全')
 check(/function toggleDrawer\(/.test(src), '点画面 / OK 键切换抽屉')
-check(/scrollIntoView/.test(src), '打开抽屉时把当前频道滚到可视区')
+check(
+  /function scrollToCurrent/.test(src) && /scrollTop/.test(src) && /visibleChannels/.test(src),
+  '打开抽屉时把当前频道滚到可视区（窗口化列表按行高计算 scrollTop）'
+)
 check(/class="ch-fav"/.test(tpl) && /toggleLiveFav/.test(src), '频道行上有收藏星标')
 check(/class="ch-logo"/.test(tpl) && /class="ch-ph"/.test(tpl), '频道行有台标 + 首字占位')
 

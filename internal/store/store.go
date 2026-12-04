@@ -223,6 +223,21 @@ func Snapshot() ([]byte, error) {
 	return json.MarshalIndent(data, "", "  ")
 }
 
+// SnapshotRedacted 导出可分享的备份：保留结构与配置，但抹掉网盘密码。
+// 恢复后需要重新填写密码；其余数据（订阅、收藏、历史、偏好）不受影响。
+func SnapshotRedacted() ([]byte, error) {
+	mu.RLock()
+	defer mu.RUnlock()
+	copyData := *data
+	copyData.WebdavList = append([]model.WebdavSource(nil), data.WebdavList...)
+	for i := range copyData.WebdavList {
+		if copyData.WebdavList[i].Pass != "" {
+			copyData.WebdavList[i].Pass = "******"
+		}
+	}
+	return json.MarshalIndent(&copyData, "", "  ")
+}
+
 // Restore 用备份文件整体替换当前数据，并原子落盘。
 func Restore(raw []byte) error {
 	d := &Data{}
@@ -250,6 +265,13 @@ func Restore(raw []byte) error {
 	}
 	if d.SiteHealth == nil {
 		d.SiteHealth = map[string]SiteHealthStat{}
+	}
+	// 脱敏备份里的密码是掩码占位；恢复成空密码，让用户重新填写，
+	// 而不是拿 "******" 去请求上游然后报 401。
+	for i := range d.WebdavList {
+		if d.WebdavList[i].Pass == "******" {
+			d.WebdavList[i].Pass = ""
+		}
 	}
 	mu.Lock()
 	data = d
@@ -1109,10 +1131,10 @@ func SaveDeadKeys(keys []string) { mu.Lock(); data.DeadKeys = keys; mu.Unlock();
 
 // ---------- 首启同意与引导 ----------
 
-func PrivacyAgreed() bool { mu.RLock(); defer mu.RUnlock(); return data.PrivacyAgreed }
-func SetPrivacyAgreed()   { mu.Lock(); data.PrivacyAgreed = true; mu.Unlock(); flush() }
-func GuideDone() bool     { mu.RLock(); defer mu.RUnlock(); return data.GuideDone }
-func SetGuideDone()       { mu.Lock(); data.GuideDone = true; mu.Unlock(); flush() }
+func PrivacyAgreed() bool     { mu.RLock(); defer mu.RUnlock(); return data.PrivacyAgreed }
+func SetPrivacyAgreed(v bool) { mu.Lock(); data.PrivacyAgreed = v; mu.Unlock(); flush() }
+func GuideDone() bool         { mu.RLock(); defer mu.RUnlock(); return data.GuideDone }
+func SetGuideDone()           { mu.Lock(); data.GuideDone = true; mu.Unlock(); flush() }
 
 // ---------- 直连播放 ----------
 

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ref, onMounted, watch } from 'vue'
 import { useRouter } from 'vue-router'
-import { api, humanizeApiError } from '@/api'
+import { api, humanizeApiError, imgUrl } from '@/api'
 import { useAppStore } from '@/stores/app'
 import { autoSwitchAndPlay } from '@/utils/autoSwitchFlow'
 import { fmtMs } from '@/utils/format'
@@ -308,7 +308,7 @@ function refresh() {
           @click="openHistory(h)"
         >
           <div class="poster">
-            <img v-if="h.pic" :src="h.pic" :alt="h.name" loading="lazy" />
+            <img v-if="h.pic" :src="imgUrl(h.pic)" :alt="h.name" loading="lazy" />
             <!-- 网盘记录没有封面图，用图标占位，避免一片空白让人以为加载失败 -->
             <div v-else class="poster-ph" aria-hidden="true">
               <span>{{ h.siteKey === 'webdav' ? '☁' : '🎬' }}</span>

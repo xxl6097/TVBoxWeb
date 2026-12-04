@@ -1,13 +1,14 @@
 <script setup lang="ts">
 import { ref, computed, onMounted, onUnmounted } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { api, proxied, remuxed, humanizeApiError } from '@/api'
+import { api, proxied, remuxed, humanizeApiError, imgUrl } from '@/api'
 import { useAppStore } from '@/stores/app'
 import { usePlayerStore } from '@/stores/player'
 import { fmtMs } from '@/utils/format'
 import { fromHlsLevels, labelOfLevel, labelOf, AUTO, TOP, QLevel } from '@/utils/quality'
 import { usePlayerSubtitles } from '@/composables/usePlayerSubtitles'
 import { usePlayerGestures } from '@/composables/usePlayerGestures'
+import { findSidecarSub, dirOf } from '@/utils/webdavSub'
 import PlayerSettingsPanel from '@/components/player/PlayerSettingsPanel.vue'
 import EpisodeDrawer from '@/components/player/EpisodeDrawer.vue'
 
@@ -65,7 +66,23 @@ let levelIdx = -1
 // 自动模式下它是 -1，但实际档位需要另外记。
 let liveLevelIdx = -1
 const levels = ref<QLevel[]>([])
+const audioTracks = ref<{ id: number; name: string }[]>([])
+const audioTrackId = ref(-1)
 let liveFail = 0
+
+// 睡眠定时（仅本次播放会话有效，不落盘）
+const sleepMinutes = ref(0)
+const sleepLeftSec = ref(0)
+let sleepDeadline = 0
+let sleepTimer = 0
+
+// 后台系统能力：Media Session 锁屏控制 + Wake Lock 防熄屏
+let wakeLock: any = null
+let mediaSessionReady = false
+
+// 当前外挂字幕是否由「网盘同目录自动匹配」加载；切集时只有自动字幕才需要重载
+const autoSidecar = ref(false)
+let sidecarToken = 0
 
 const videoEl = ref<HTMLVideoElement>()
 let hls: any | null = null
@@ -297,6 +314,135 @@ function syncEpLabel() {
   epLabel.value = n > 1 ? `第 ${player.idx + 1}/${n} 集` : ''
 }
 
+// ===== Media Session / Wake Lock =====
+function setupMediaSession() {
+  if (!('mediaSession' in navigator)) return
+  const ms = (navigator as any).mediaSession
+  try {
+    const Meta = (window as any).MediaMetadata
+    if (Meta) {
+      ms.metadata = new Meta({
+        title: title.value || vodName || '夜帧影视',
+        artist: player.current?.name || '',
+        album: vodSiteName || '夜帧影视',
+        artwork: vodPic ? [{ src: imgUrl(vodPic), sizes: '512x512' }] : []
+      })
+    }
+  } catch {
+    /* 某些浏览器不支持 artwork/MediaMetadata，忽略 */
+  }
+  if (!mediaSessionReady) {
+    const handlers: Array<[string, ((d?: any) => void) | null]> = [
+      ['play', () => { void videoEl.value?.play().catch(() => {}) }],
+      ['pause', () => videoEl.value?.pause()],
+      ['seekbackward', () => seekBy(-1)],
+      ['seekforward', () => seekBy(1)],
+      ['previoustrack', () => { void switchEpisode(-1) }],
+      ['nexttrack', () => { void switchEpisode(1) }],
+      ['stop', () => videoEl.value?.pause()]
+    ]
+    for (const [action, fn] of handlers) {
+      try {
+        ms.setActionHandler(action, fn)
+      } catch {
+        /* 个别动作在当前浏览器不支持 */
+      }
+    }
+    mediaSessionReady = true
+  }
+  syncMediaSessionState()
+}
+
+function syncMediaSessionState() {
+  if (!('mediaSession' in navigator)) return
+  try {
+    ;(navigator as any).mediaSession.playbackState = playing.value ? 'playing' : 'paused'
+  } catch {
+    /* ignore */
+  }
+}
+
+function disposeMediaSession() {
+  if (!('mediaSession' in navigator)) return
+  const ms = (navigator as any).mediaSession
+  for (const a of ['play', 'pause', 'seekbackward', 'seekforward', 'previoustrack', 'nexttrack', 'stop']) {
+    try { ms.setActionHandler(a, null) } catch { /* ignore */ }
+  }
+  try { ms.metadata = null } catch { /* ignore */ }
+  mediaSessionReady = false
+}
+
+async function requestWakeLock() {
+  if (!('wakeLock' in navigator) || document.visibilityState !== 'visible') return
+  if (wakeLock) return
+  try {
+    wakeLock = await (navigator as any).wakeLock.request('screen')
+    wakeLock?.addEventListener?.('release', () => { wakeLock = null })
+  } catch {
+    /* 系统拒绝（低电量模式等）时静默降级 */
+  }
+}
+
+function releaseWakeLock() {
+  try { wakeLock?.release?.() } catch { /* ignore */ }
+  wakeLock = null
+}
+
+// ===== 音轨 =====
+function syncAudioTracks(h: any) {
+  const list = Array.isArray(h?.audioTracks) ? h.audioTracks : []
+  audioTracks.value = list.map((t: any, i: number) => ({
+    id: i,
+    name: t?.name || t?.lang || `音轨 ${i + 1}`
+  }))
+  audioTrackId.value = typeof h?.audioTrack === 'number' ? h.audioTrack : -1
+}
+
+function chooseAudioTrack(i: number) {
+  if (!hls || i < 0 || i >= audioTracks.value.length) return
+  try {
+    hls.audioTrack = i
+    audioTrackId.value = i
+    app.showTip(`音轨：${audioTracks.value[i].name}`)
+  } catch {
+    app.showTip('当前流不支持切换音轨')
+  }
+}
+
+// ===== 睡眠定时 =====
+function clearSleepTimer(reset = true) {
+  if (sleepTimer) {
+    window.clearInterval(sleepTimer)
+    sleepTimer = 0
+  }
+  if (reset) {
+    sleepMinutes.value = 0
+    sleepLeftSec.value = 0
+    sleepDeadline = 0
+  }
+}
+
+function setSleepTimer(minutes: number) {
+  clearSleepTimer()
+  if (!minutes) {
+    app.showTip('已关闭睡眠定时')
+    return
+  }
+  sleepMinutes.value = minutes
+  sleepDeadline = Date.now() + minutes * 60_000
+  sleepLeftSec.value = minutes * 60
+  sleepTimer = window.setInterval(() => {
+    sleepLeftSec.value = Math.max(0, Math.ceil((sleepDeadline - Date.now()) / 1000))
+    if (sleepLeftSec.value <= 0) {
+      clearSleepTimer()
+      videoEl.value?.pause()
+      showOsd.value = true
+      app.showTip('睡眠定时已到，已暂停播放')
+    }
+  }, 1000)
+  app.showTip(`将在 ${minutes} 分钟后暂停播放`)
+}
+
 onMounted(async () => {
   // 片头片尾按剧读写：点播用 site+vodId，网盘用 srcId+vodName，
   // 与服务端 skipKey() 的约定一致。取不到就不带，读写全局默认值。
@@ -324,6 +470,13 @@ onMounted(async () => {
   // 应用音量偏好（持久化，0=未设置用 1.0）
   volume.value = Math.min(1, Math.max(0, prefs.volumePref || 1))
   syncEpLabel()
+  // 网盘播放前，WebdavView 会把同目录字幕文本放进 store；这里消费一次。
+  const preSub = player.takePreloadSub()
+  if (preSub.text) {
+    setExternalSub(preSub.text, preSub.label || '同目录字幕')
+    autoSidecar.value = true
+    app.showTip('已自动加载同目录字幕')
+  }
   await safeResolve()
   initPlayer()
   if (videoEl.value) videoEl.value.volume = volume.value
@@ -549,6 +702,9 @@ function proxiedFinal(forceRemux = false): string {
 async function initPlayer() {
   if (!finalUrl || !videoEl.value) return
   const vid = videoEl.value
+  // 换集/换源后音轨列表会重建；旧列表不能继续显示
+  audioTracks.value = []
+  audioTrackId.value = -1
   // 续播：必须在第一次 proxiedFinal() 之前把起点塞进 remuxSeek，
   // 这样转封装那条流一次就从目标位置起转，不用「先拉 0 秒再跳」。
   // 之前是等 loadedmetadata 之后再 applySeek，等于白白多请求一次，
@@ -586,7 +742,18 @@ async function initPlayer() {
         }
         // 尝试从 m3u8 中加载字幕轨道
         loadSubtitlesFromHls(h)
+        // 多音轨（例如国语/粤语、原声/配音）
+        syncAudioTracks(h)
       })
+      // 部分源的音轨在 MANIFEST_PARSED 之后才解析出来
+      if (HlsCls.Events.AUDIO_TRACKS_UPDATED) {
+        h.on(HlsCls.Events.AUDIO_TRACKS_UPDATED, () => syncAudioTracks(h))
+      }
+      if (HlsCls.Events.AUDIO_TRACK_SWITCHED) {
+        h.on(HlsCls.Events.AUDIO_TRACK_SWITCHED, () => {
+          if (typeof h.audioTrack === 'number') audioTrackId.value = h.audioTrack
+        })
+      }
       // 自动模式下 hls.js 会按带宽自己升降档。
       // 不监听这个事件的话 levelIdx 永远是 -1，按钮一直显示「自动」，
       // 用户不知道现在实际跑的是 720P 还是 1080P。
@@ -628,6 +795,7 @@ async function initPlayer() {
     vid.src = src
   }
   bindVideoEvents(vid)
+  setupMediaSession()
   // 新流就绪后把之前用过的外挂字幕重新挂回来（切集时 detach 过）。
   // 必须在这里做：<track> 要挂到 video 元素上，而 video 是同一个节点，
   // 换源时其子节点会被清掉，所以每次 initPlayer 都要重新 append。
@@ -719,13 +887,19 @@ function bindVideoEvents(vid: HTMLVideoElement) {
     buffering.value = false
     playing.value = true
     hlsRecover = 0
+    syncMediaSessionState()
+    void requestWakeLock()
   }
   vid.onpause = () => {
     playing.value = false
     buffering.value = false
+    syncMediaSessionState()
+    releaseWakeLock()
   }
   vid.onended = () => {
     playing.value = false
+    syncMediaSessionState()
+    releaseWakeLock()
     if (player.hasNext && !isLive && autoPlayNext.value) {
       // 自动连播：3 秒倒计时后切下一集
       let countdown = 3
@@ -1464,6 +1638,11 @@ async function switchEpisode(delta: number) {
     app.showTip(delta > 0 ? '已经是最后一个了' : '已经是第一个了')
     return
   }
+  // 自动匹配的同目录字幕属于上一集，切集时清掉；用户手动选的字幕保持原逻辑。
+  if (autoSidecar.value) {
+    removeExternalSub()
+    autoSidecar.value = false
+  }
   destroyPlayer()
   // 上一集的外挂 <track> 必须从 video 上摘掉：destroyPlayer 只是改了 src，
   // <track> 是挂在 video 元素上的子节点，不会跟着换源消失。
@@ -1498,6 +1677,50 @@ async function switchEpisode(delta: number) {
   resolving.value = true
   await safeResolve()
   initPlayer()
+  // 网盘剧切换分集后，重新匹配新一集的同目录字幕
+  if (player.wdSrcId && !isLive && !externalSubActive.value) void loadWebdavSidecarFor(ep.url)
+}
+
+/** 网盘切集后按当前分集重新找同目录字幕。 */
+async function loadWebdavSidecarFor(videoUrl: string) {
+  if (!player.wdSrcId) return
+  const token = ++sidecarToken
+  try {
+    const sources = await api.webdavSources()
+    const src = sources.find((s) => s.id === player.wdSrcId)
+    if (!src) return
+    const entries = await api.webdavList(src, player.wdDir || dirOf(videoUrl))
+    if (token !== sidecarToken) return
+    const sub = findSidecarSub(entries, videoUrl)
+    if (!sub) return
+    const res = await fetch(proxied(sub.href, player.header?.auth || ''))
+    if (!res.ok) return
+    const text = await res.text()
+    if (token !== sidecarToken || !text.trim()) return
+    setExternalSub(text, sub.name)
+    autoSidecar.value = true
+    app.showTip('已加载同目录字幕：' + sub.name)
+  } catch {
+    /* 字幕加载失败不影响播放 */
+  }
+}
+
+function onSubFileManual(e: Event) {
+  autoSidecar.value = false
+  sidecarToken++
+  onSubFile(e)
+}
+
+function promptSubUrlManual() {
+  autoSidecar.value = false
+  sidecarToken++
+  promptSubUrl()
+}
+
+function removeSubManual() {
+  autoSidecar.value = false
+  sidecarToken++
+  removeExternalSub()
 }
 
 function goBack() {
@@ -1727,7 +1950,13 @@ function onPageHide() {
 
 function onVisibilityChange() {
   // 切到后台：移动端很可能不会再回来（被系统回收），先存一份。
-  if (document.visibilityState === 'hidden') savePosBeacon()
+  if (document.visibilityState === 'hidden') {
+    savePosBeacon()
+    return
+  }
+  // 回到前台：Wake Lock 会被系统自动释放，重新申请
+  if (playing.value) void requestWakeLock()
+  syncMediaSessionState()
 }
 
 // ---------- 提示 ----------
@@ -1867,6 +2096,9 @@ onUnmounted(() => {
   document.removeEventListener('MSFullscreenChange', onFullscreenChange)
   window.removeEventListener('pagehide', onPageHide)
   document.removeEventListener('visibilitychange', onVisibilityChange)
+  clearSleepTimer(false)
+  releaseWakeLock()
+  disposeMediaSession()
 })
 </script>
 
@@ -1984,6 +2216,10 @@ onUnmounted(() => {
       :sub-label="subLabel"
       :sub-tracks="subtitles"
       :sub-track-idx="currentSubIdx"
+      :audio-tracks="audioTracks"
+      :audio-track-id="audioTrackId"
+      :sleep-minutes="sleepMinutes"
+      :sleep-left-sec="sleepLeftSec"
       :scale-names="scaleNames"
       :scale-mode="scaleMode"
       :intro-skip-sec="introSkipSec"
@@ -1993,10 +2229,12 @@ onUnmounted(() => {
       :global-outro-skip="globalOutroSkip"
       @choose-level="chooseLevel"
       @switch-line="switchLine"
-      @sub-file="onSubFile"
-      @sub-url="promptSubUrl"
-      @remove-sub="removeExternalSub"
+      @sub-file="onSubFileManual"
+      @sub-url="promptSubUrlManual"
+      @remove-sub="removeSubManual"
       @choose-sub-track="switchSubtitle"
+      @choose-audio="chooseAudioTrack"
+      @sleep-timer="setSleepTimer"
       @sub-delay="setSubDelay"
       @sub-size="setSubFontSize"
       @scale="setScale"
@@ -2206,6 +2444,10 @@ onUnmounted(() => {
       :sub-label="subLabel"
       :sub-tracks="subtitles"
       :sub-track-idx="currentSubIdx"
+      :audio-tracks="audioTracks"
+      :audio-track-id="audioTrackId"
+      :sleep-minutes="sleepMinutes"
+      :sleep-left-sec="sleepLeftSec"
       :scale-names="scaleNames"
       :scale-mode="scaleMode"
       :intro-skip-sec="introSkipSec"
@@ -2215,10 +2457,12 @@ onUnmounted(() => {
       :global-outro-skip="globalOutroSkip"
       @choose-level="chooseLevel"
       @switch-line="switchLine"
-      @sub-file="onSubFile"
-      @sub-url="promptSubUrl"
-      @remove-sub="removeExternalSub"
+      @sub-file="onSubFileManual"
+      @sub-url="promptSubUrlManual"
+      @remove-sub="removeSubManual"
       @choose-sub-track="switchSubtitle"
+      @choose-audio="chooseAudioTrack"
+      @sleep-timer="setSleepTimer"
       @sub-delay="setSubDelay"
       @sub-size="setSubFontSize"
       @scale="setScale"

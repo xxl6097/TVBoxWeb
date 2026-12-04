@@ -164,6 +164,7 @@ func Handler() *http.ServeMux {
 	mux.HandleFunc("/api/reset", hReset)
 
 	mux.HandleFunc("/api/proxy", hProxy)
+	mux.HandleFunc("/api/img", hImg)
 	// MKV 等浏览器不支持的容器：服务端实时转封装成 fMP4
 	mux.HandleFunc("/api/remux", hRemux)
 	// 用源 id 换播放所需的 Basic Auth（列表接口的密码是掩码，不能直接用）
@@ -346,7 +347,15 @@ func hBackup(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusMethodNotAllowed, "只支持 GET")
 		return
 	}
-	b, err := store.Snapshot()
+	var (
+		b   []byte
+		err error
+	)
+	if q(r, "redact") == "1" {
+		b, err = store.SnapshotRedacted()
+	} else {
+		b, err = store.Snapshot()
+	}
 	if err != nil {
 		fail(w, 500, "导出备份失败："+err.Error())
 		return
@@ -1785,18 +1794,116 @@ func hPrivacy(w http.ResponseWriter, r *http.Request) {
 		ok(w, map[string]any{"agreed": store.PrivacyAgreed(), "guideDone": store.GuideDone()})
 	case http.MethodPost:
 		var req struct {
-			Agree bool `json:"agree"`
-			Guide bool `json:"guide"`
+			Agree  bool `json:"agree"`
+			Guide  bool `json:"guide"`
+			Revoke bool `json:"revoke"`
 		}
 		_ = body(r, &req)
 		if req.Agree {
-			store.SetPrivacyAgreed()
+			store.SetPrivacyAgreed(true)
+		}
+		if req.Revoke {
+			store.SetPrivacyAgreed(false)
 		}
 		if req.Guide {
 			store.SetGuideDone()
 		}
 		ok(w, map[string]any{"ok": true})
 	}
+}
+
+// ---------- 海报图片代理 ----------
+
+// 图片通常几百 KB，给足超时但不能像视频流一样无限等。
+var imageClient = &http.Client{
+	Timeout: 12 * time.Second,
+	Transport: &http.Transport{
+		Proxy:                 http.ProxyFromEnvironment,
+		MaxIdleConns:          32,
+		MaxIdleConnsPerHost:   8,
+		IdleConnTimeout:       60 * time.Second,
+		TLSHandshakeTimeout:   8 * time.Second,
+		ResponseHeaderTimeout: 10 * time.Second,
+	},
+	CheckRedirect: func(req *http.Request, via []*http.Request) error {
+		if len(via) >= 5 {
+			return fmt.Errorf("重定向次数过多")
+		}
+		return netguard.Check(req.URL.String())
+	},
+}
+
+const maxImageBytes = 8 << 20 // 8MB
+
+// hImg 海报/台标图片代理。
+//
+// 为什么需要它：
+//   - HTTPS 部署下很多站源海报是 http://，浏览器按混合内容直接拦截；
+//   - 部分图床做了防盗链，直接 <img src> 会 403；
+//   - 让海报走同源 /api/img 后，Service Worker 才能把图片一起缓存，离线时
+//     已浏览过的列表仍有封面。
+//
+// 安全边界与 /api/proxy 一致：严格 SSRF 校验，只回显 image/*，限制大小。
+func hImg(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		fail(w, http.StatusMethodNotAllowed, "只支持 GET")
+		return
+	}
+	raw := q(r, "url")
+	if raw == "" {
+		fail(w, http.StatusBadRequest, "缺少 url")
+		return
+	}
+	if !guardURL(w, raw) {
+		return
+	}
+	req, err := http.NewRequestWithContext(r.Context(), http.MethodGet, raw, nil)
+	if err != nil {
+		imgNotFound(w)
+		return
+	}
+	req.Header.Set("User-Agent", httpc.WebUA)
+	req.Header.Set("Accept", "image/avif,image/webp,image/apng,image/*,*/*;q=0.8")
+	// 很多图床只校验 Referer 的域名，带上源站首页通常就能过防盗链。
+	if u, e := url.Parse(raw); e == nil && u.Host != "" {
+		req.Header.Set("Referer", u.Scheme+"://"+u.Host+"/")
+	}
+	resp, err := imageClient.Do(req)
+	if err != nil {
+		imgNotFound(w)
+		return
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		imgNotFound(w)
+		return
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxImageBytes+1))
+	if err != nil || len(data) == 0 || len(data) > maxImageBytes {
+		imgNotFound(w)
+		return
+	}
+	ct := strings.ToLower(strings.TrimSpace(strings.Split(resp.Header.Get("Content-Type"), ";")[0]))
+	if !strings.HasPrefix(ct, "image/") {
+		// 上游类型标注不可信时用内容嗅探兜底；仍不是图片就拒绝
+		ct = http.DetectContentType(data)
+	}
+	if !strings.HasPrefix(ct, "image/") {
+		imgNotFound(w)
+		return
+	}
+	w.Header().Set("Content-Type", ct)
+	w.Header().Set("Content-Length", strconv.Itoa(len(data)))
+	w.Header().Set("Cache-Control", "public, max-age=86400")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	// 万一上游返回 SVG，直接打开代理 URL 时也禁止脚本执行
+	w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'")
+	_, _ = w.Write(data)
+}
+
+func imgNotFound(w http.ResponseWriter) {
+	w.Header().Set("Cache-Control", "no-store")
+	http.Error(w, "", http.StatusNotFound)
 }
 
 // ---------- 视频代理 ----------

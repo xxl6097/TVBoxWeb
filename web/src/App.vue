@@ -9,12 +9,14 @@ import { authState, ensureSession } from '@/auth'
 import { routeLoading } from '@/router'
 import TipToast from '@/components/TipToast.vue'
 import PrivacyPanel from '@/components/PrivacyPanel.vue'
+import { initSpatialNav } from '@/composables/useSpatialNav'
 
 const app = useAppStore()
 const router = useRouter()
 const route = useRoute()
 
 const booting = ref(true)
+let disposeSpatialNav: (() => void) | null = null
 // 先用本地缓存兜底：已同意过的用户即使 /api/privacy 慢，也不会在启动后
 // 先闪一下隐私政策弹窗（服务端返回后再以服务端为准）。
 const PRIVACY_CACHE_KEY = 'yz_privacy_agreed'
@@ -34,6 +36,8 @@ function writePrivacyCache(v: boolean) {
 }
 const agreed = ref(readPrivacyCache())
 const refused = ref(false)
+const guideDone = ref(true) // 拿到服务端状态前不弹，避免误打扰老用户
+const showGuide = ref(false)
 
 // 已登录后才拉业务数据（未登录时这些接口会 401，没必要打）
 // 两个请求并行：原来串行等待，状态接口慢一点就会连带拖住隐私判断，首屏白等。
@@ -43,7 +47,10 @@ async function loadAuthedData() {
     .privacy()
     .then((p) => {
       agreed.value = p.agreed
+      guideDone.value = !!p.guideDone
       writePrivacyCache(p.agreed)
+      // 首次使用引导：已经同意隐私、但还没看过引导时弹一次
+      if (p.agreed && !p.guideDone) showGuide.value = true
     })
     .catch(() => {
       // 取不到隐私设置时不拦人，直接放行（本地缓存只用于避免闪烁）
@@ -103,6 +110,7 @@ function onTouchEnd(e: TouchEvent) {
 }
 
 onMounted(async () => {
+  disposeSpatialNav = initSpatialNav()
   applyTheme()
   watchSystemTheme()
 
@@ -130,6 +138,7 @@ onMounted(async () => {
 })
 
 onUnmounted(() => {
+  disposeSpatialNav?.()
   window.removeEventListener('touchstart', onTouchStart)
   window.removeEventListener('touchmove', onTouchMove)
   window.removeEventListener('touchend', onTouchEnd)
@@ -144,6 +153,22 @@ async function agree() {
   agreed.value = true
   writePrivacyCache(true)
   await app.loadStatus()
+  if (!guideDone.value) showGuide.value = true
+}
+
+async function markGuideDone() {
+  guideDone.value = true
+  showGuide.value = false
+  try {
+    await api.setPrivacy(undefined, true)
+  } catch {
+    /* 下次启动再提示即可 */
+  }
+}
+
+function finishGuide(path?: string) {
+  void markGuideDone()
+  if (path) router.push(path)
 }
 
 function disagree() {
@@ -187,6 +212,35 @@ function disagree() {
         当前网络已断开，正在展示缓存内容
       </div>
     </transition>
+
+    <!-- 首次使用引导：guideDone 由服务端保存，老用户不会被打扰 -->
+    <el-dialog
+      v-model="showGuide"
+      title="欢迎使用夜帧影视"
+      width="min(520px, 92vw)"
+      append-to-body
+      @closed="markGuideDone"
+    >
+      <p class="guide-lead">三步就可以开始看片，之后随时能在「设置」里修改。</p>
+      <ol class="guide-steps">
+        <li>
+          <b>导入播放源</b>
+          <span>设置 → 播放源，粘贴 TVBox 订阅链接或配置地址。</span>
+        </li>
+        <li>
+          <b>启用并测速</b>
+          <span>设置 → 站源，保留可用的源；常用「测速」挑最快的。</span>
+        </li>
+        <li>
+          <b>可选：挂网盘</b>
+          <span>设置 → 网盘，填 WebDAV 地址即可直接播放自己的片库。</span>
+        </li>
+      </ol>
+      <template #footer>
+        <el-button @click="finishGuide()">先逛一下</el-button>
+        <el-button type="primary" @click="finishGuide('/settings')">去设置</el-button>
+      </template>
+    </el-dialog>
   </template>
 </template>
 
@@ -323,5 +377,34 @@ function disagree() {
 .offline-fade-leave-to {
   opacity: 0;
   transform: translateY(-100%);
+}
+
+/* 首次使用引导 */
+.guide-lead {
+  margin: 0 0 14px;
+  color: var(--sub);
+  font-size: 14px;
+  line-height: 1.6;
+}
+.guide-steps {
+  margin: 0;
+  padding-left: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.guide-steps li {
+  color: var(--txt);
+}
+.guide-steps b {
+  display: block;
+  font-size: 15px;
+  margin-bottom: 2px;
+}
+.guide-steps span {
+  display: block;
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--dim);
 }
 </style>

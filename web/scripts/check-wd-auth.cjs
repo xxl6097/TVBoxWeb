@@ -70,7 +70,7 @@ console.log('\n[WebdavView] 播放入口必须设置 auth')
 const webdav = read('src/views/WebdavView.vue')
 const headerSets = webdav.match(/player\.header\s*=\s*\{[^}]*\}/g) || []
 check(headerSets.length >= 2, `找到 ${headerSets.length} 处 player.header 赋值（进入剧集 + 继续观看）`)
-check(headerSets.every((s) => /auth\s*:/.test(s)), '每处都包含 auth 字段')
+check(headerSets.every((s) => /auth\b/.test(s)), '每处都包含 auth 字段')
 
 console.log('\n[api.ts] proxied() 必须接受并拼上 auth')
 const api = read('src/api.ts')

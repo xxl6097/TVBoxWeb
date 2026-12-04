@@ -1,10 +1,11 @@
 <script setup lang="ts">
 import { ref, computed, onMounted } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { api, humanizeApiError } from '@/api'
+import { api, humanizeApiError, proxied } from '@/api'
 import { useAppStore } from '@/stores/app'
 import { usePlayerStore } from '@/stores/player'
 import { fmtSize } from '@/utils/format'
+import { findSidecarSub, dirOf } from '@/utils/webdavSub'
 import type { WebdavSource, WebdavVod, WebdavEntry, WebdavEp, WdHistory } from '@/types'
 import TopBar from '@/components/TopBar.vue'
 
@@ -231,6 +232,41 @@ function stripExt(name: string): string {
   return dot > 0 ? name.substring(0, dot) : name
 }
 
+// ---------- 同目录字幕 / 下载 ----------
+/** 播放前尝试加载同目录字幕；失败/超时都不影响播放。 */
+async function loadSidecarSub(src: WebdavSource, dir: string, videoUrl: string, auth: string) {
+  try {
+    const listDir = dir || dirOf(videoUrl)
+    if (!listDir) return
+    const entries = await api.webdavList(src, listDir)
+    const sub = findSidecarSub(entries, videoUrl)
+    if (!sub) return
+    const res = await fetch(proxied(sub.href, auth))
+    if (!res.ok) return
+    const text = await res.text()
+    if (text.trim()) player.setPreloadSub(text, sub.name)
+  } catch {
+    /* 字幕只是增强，失败不阻塞播放 */
+  }
+}
+
+async function downloadEntry(e: WebdavEntry) {
+  if (e.isDir) return
+  try {
+    const auth = await authOfSrc(cur.value)
+    const a = document.createElement('a')
+    a.href = proxied(e.href, auth)
+    a.download = e.name
+    a.rel = 'noopener'
+    document.body.appendChild(a)
+    a.click()
+    a.remove()
+    app.showTip('开始下载：' + e.name)
+  } catch (err) {
+    app.showTip('下载失败：' + humanizeApiError(err))
+  }
+}
+
 function playFile(entry: WebdavEntry) {
   const v: WebdavVod = {
     name: stripExt(entry.name),
@@ -256,7 +292,9 @@ async function playEp(vod: WebdavVod, idx: number) {
   // 交给播放列表，剧集可切上/下一集
   const eps = vod.eps.map((e, i) => ({ name: epNameOf(vod, e, i), url: e.url, urls: [e.url] }))
   player.set(eps, idx, vod.name, false, true)
-  player.header = { auth: await authOfSrc(cur.value) }
+  const auth = await authOfSrc(cur.value)
+  player.header = { auth }
+  await loadSidecarSub(cur.value, vod.dir, vod.eps[idx].url, auth)
   player.seek = 0
   player.wdSrcId = cur.value.id
   player.wdSrcName = cur.value.name
@@ -322,7 +360,9 @@ async function continueWatch(h: WdHistory) {
     title = h.vodName + ' ' + h.epName
   }
   player.set(eps, startIdx, h.vodName, false, true)
-  player.header = { auth: await authOfSrc(src) }
+  const auth = await authOfSrc(src)
+  player.header = { auth }
+  await loadSidecarSub(src, h.dir, playUrl, auth)
   player.seek = h.pos
   player.wdSrcId = src.id
   player.wdSrcName = src.name
@@ -615,6 +655,7 @@ function back() {
             <div class="e-name">{{ e.name }}</div>
             <div class="e-meta">{{ e.isDir ? '目录' : fmtSize(e.size) + (e.mtime ? ' · ' + e.mtime : '') }}</div>
           </div>
+          <button v-if="!e.isDir" class="e-dl" @click.stop="downloadEntry(e)">下载</button>
           <span class="e-go">{{ e.isDir ? '进入' : '播放' }}</span>
         </div>
       </div>
@@ -926,6 +967,20 @@ function back() {
   font-size: 12px;
   color: var(--dim);
   margin-top: 3px;
+}
+.e-dl {
+  flex-shrink: 0;
+  padding: 4px 10px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--sub);
+  font-size: 12px;
+  cursor: pointer;
+}
+.e-dl:hover {
+  border-color: var(--selected);
+  color: var(--selected);
 }
 .e-go,
 .v-go {

@@ -23,11 +23,36 @@ export interface SubtitleHost {
   proxy: (url: string) => string
 }
 
+const SUB_PREF_KEY = 'yz_sub_style'
+
+function readSubPrefs(): { delay: number; size: number } {
+  try {
+    const j = JSON.parse(localStorage.getItem(SUB_PREF_KEY) || '{}')
+    const size = [16, 20, 26, 32].includes(Number(j?.size)) ? Number(j.size) : 20
+    const delay = Number.isFinite(Number(j?.delay)) ? Number(j.delay) : 0
+    return { size, delay }
+  } catch {
+    return { size: 20, delay: 0 }
+  }
+}
+
 export function usePlayerSubtitles(host: SubtitleHost) {
+  const prefs = readSubPrefs()
   const subtitles = ref<SubtitleTrack[]>([])
   const currentSubIdx = ref(-1) // -1 表示不加载内嵌字幕
-  const subDelay = ref(0) // 字幕延迟（毫秒）
-  const subFontSize = ref(20)
+  const subDelay = ref(prefs.delay) // 字幕延迟（毫秒）
+  const subFontSize = ref(prefs.size)
+
+  function persistSubPrefs() {
+    try {
+      localStorage.setItem(SUB_PREF_KEY, JSON.stringify({
+        delay: subDelay.value,
+        size: subFontSize.value
+      }))
+    } catch {
+      /* 隐私模式忽略 */
+    }
+  }
   const subLabel = ref('')
   const externalSubActive = ref(false)
 
@@ -103,6 +128,7 @@ export function usePlayerSubtitles(host: SubtitleHost) {
   function setSubFontSize(px: number) {
     subFontSize.value = px
     applySubStyle()
+    persistSubPrefs()
     host.tip(`字幕字号 ${px}px`)
   }
 
@@ -247,6 +273,7 @@ export function usePlayerSubtitles(host: SubtitleHost) {
     if (tracks) {
       for (let i = 0; i < tracks.length; i++) applyCueShift(tracks[i])
     }
+    persistSubPrefs()
     host.tip(`字幕延迟 ${ms > 0 ? '+' : ''}${(ms / 1000).toFixed(1)}s`)
   }
 

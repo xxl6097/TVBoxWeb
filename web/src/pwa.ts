@@ -17,6 +17,36 @@ export const isOffline = ref(!navigator.onLine)
 export const swSupported = ref('serviceWorker' in navigator)
 export const swRegistered = ref(false)
 
+// ===== 安装到桌面 =====
+export const canInstall = ref(false)
+export const isStandalone = ref(false)
+export const isIOS = /iphone|ipad|ipod/i.test(navigator.userAgent)
+let deferredInstall: any = null
+
+function detectStandalone() {
+  try {
+    isStandalone.value =
+      (typeof matchMedia === 'function' && matchMedia('(display-mode: standalone)').matches) ||
+      !!(navigator as any).standalone
+  } catch {
+    isStandalone.value = false
+  }
+}
+
+/** 触发浏览器安装提示；iOS 不支持该 API，需要引导用户手动添加。 */
+export async function promptInstall(): Promise<boolean> {
+  if (!deferredInstall) return false
+  try {
+    deferredInstall.prompt()
+    const choice = await deferredInstall.userChoice
+    deferredInstall = null
+    canInstall.value = false
+    return choice?.outcome === 'accepted'
+  } catch {
+    return false
+  }
+}
+
 let swRegistration: ServiceWorkerRegistration | null = null
 let listenersAttached = false
 
@@ -63,6 +93,17 @@ export async function registerSW(): Promise<void> {
 function attachOfflineListeners(): void {
   if (listenersAttached) return
   listenersAttached = true
+  detectStandalone()
+  window.addEventListener('beforeinstallprompt', (e) => {
+    e.preventDefault()
+    deferredInstall = e
+    canInstall.value = true
+  })
+  window.addEventListener('appinstalled', () => {
+    deferredInstall = null
+    canInstall.value = false
+    isStandalone.value = true
+  })
 
   window.addEventListener('online', () => {
     isOffline.value = false
@@ -122,6 +163,10 @@ export default {
   isOffline,
   swSupported,
   swRegistered,
+  canInstall,
+  isStandalone,
+  isIOS,
+  promptInstall,
   registerSW,
   initPWA,
   checkUpdate,

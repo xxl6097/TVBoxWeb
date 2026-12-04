@@ -6,7 +6,9 @@ import { api, humanizeApiError, getAuthToken, setAuthToken } from '@/api'
 import { getTheme, setTheme, type ThemeMode } from '@/theme'
 import { useAppStore } from '@/stores/app'
 import { authState, logout } from '@/auth'
-import type { Site, WebdavSource } from '@/types'
+import { tvModeEnabled, setTvMode } from '@/composables/useSpatialNav'
+import { canInstall, isStandalone, isIOS, promptInstall } from '@/pwa'
+import type { Site, WebdavSource, WebdavEntry } from '@/types'
 import TopBar from '@/components/TopBar.vue'
 import UpgradePanel from '@/components/UpgradePanel.vue'
 
@@ -16,10 +18,34 @@ const router = useRouter()
 // ===== 访问口令（服务端 -token 开启后必须一致）=====
 const authTokenInput = ref(getAuthToken())
 const themeMode = ref<ThemeMode>(getTheme())
+const tvMode = ref(tvModeEnabled.value)
 function changeTheme(m: ThemeMode) {
   themeMode.value = m
   setTheme(m)
   app.showTip('外观已切换')
+}
+async function installApp() {
+  if (isStandalone.value) {
+    app.showTip('已经在独立应用模式中运行')
+    return
+  }
+  if (canInstall.value) {
+    const accepted = await promptInstall()
+    if (accepted) app.showTip('正在安装到桌面…')
+    return
+  }
+  if (isIOS) {
+    app.showTip('Safari：点底部分享按钮 → 添加到主屏幕')
+    return
+  }
+  app.showTip('当前浏览器没有提供安装入口，可用浏览器菜单「安装应用 / 添加到主屏幕」')
+}
+
+function changeTvMode(v: boolean | string | number) {
+  const on = !!v
+  tvMode.value = on
+  setTvMode(on)
+  app.showTip(on ? '已开启大屏遥控模式：方向键移动，Enter 确认，Backspace 返回' : '已关闭大屏遥控模式')
 }
 async function saveAuthToken() {
   const next = authTokenInput.value.trim()
@@ -52,17 +78,17 @@ async function saveAuthToken() {
 // ===== 整站备份 / 恢复 / 出厂重置 =====
 const confirmReset = ref(false)
 
-async function exportBackup() {
+async function exportBackup(redact = false) {
   try {
-    const data = await api.backup()
+    const data = await api.backup(redact)
     const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' })
     const url = URL.createObjectURL(blob)
     const a = document.createElement('a')
     a.href = url
-    a.download = `yezhen-backup-${new Date().toISOString().slice(0, 10)}.json`
+    a.download = `yezhen-backup-${new Date().toISOString().slice(0, 10)}${redact ? '-redacted' : ''}.json`
     a.click()
     window.setTimeout(() => URL.revokeObjectURL(url), 1000)
-    app.showTip('备份已导出')
+    app.showTip(redact ? '脱敏备份已导出（不含网盘密码）' : '备份已导出')
   } catch (e) {
     app.showTip('导出失败：' + humanizeApiError(e))
   }
@@ -170,6 +196,14 @@ const wdMsgOk    = ref(false)
 const wdTesting  = ref(false)
 // 编辑已有挂载时，服务端只回显掩码；用它提示「留空 = 沿用已保存密码」
 const wdHasSavedPass = ref(false)
+
+// 根目录选择器
+const wdPickOpen    = ref(false)
+const wdPickLoading = ref(false)
+const wdPickMsg     = ref('')
+const wdPickEntries = ref<WebdavEntry[]>([])
+const wdPickStack   = ref<{ path: string; name: string }[]>([])
+const wdPickDirs    = computed(() => wdPickEntries.value.filter((e) => e.isDir))
 
 // ===== 数据 =====
 const confirmClear = ref(false)
@@ -434,6 +468,25 @@ async function doLogout() {
   router.replace({ name: 'login' })
 }
 
+async function revokePrivacy() {
+  try {
+    await ElMessageBox.confirm(
+      '撤回后需要重新阅读并同意隐私政策才能继续使用。已保存的配置、收藏和历史不会被删除。',
+      '撤回隐私同意',
+      { confirmButtonText: '撤回', cancelButtonText: '取消', type: 'warning' }
+    )
+  } catch {
+    return
+  }
+  try {
+    await api.setPrivacy(undefined, undefined, true)
+    try { localStorage.removeItem('yz_privacy_agreed') } catch { /* ignore */ }
+    window.location.reload()
+  } catch (e) {
+    app.showTip('撤回失败：' + humanizeApiError(e))
+  }
+}
+
 // ---------- 网盘 ----------
 function openWdAdd() {
   wdForm.value = { id: '', name: '', url: '', user: '', pass: '', root: '' }
@@ -450,6 +503,81 @@ function openWdEdit(s: WebdavSource) {
   wdHasSavedPass.value = !!s.pass
   wdMsg.value = ''
   wdEditOpen.value = true
+}
+
+// ---------- 根目录选择器 ----------
+// 列目录时用 root='' 的临时源，从服务器地址本身开始浏览，
+// 这样用户能把根目录改到当前 Root 的上级，而不是只能往下选。
+function wdPickSource(): WebdavSource {
+  return { ...wdForm.value, root: '' }
+}
+
+function wdPickLabel(): string {
+  const names = wdPickStack.value.map((x) => x.name)
+  return ['根目录', ...names].join(' / ')
+}
+
+function decodePathOnce(p: string): string {
+  try { return decodeURIComponent(p) } catch { return p }
+}
+
+function wdRootFromHref(href: string): string {
+  if (!href) return ''
+  try {
+    const base = new URL(wdForm.value.url).pathname.replace(/\/+$/, '')
+    const full = new URL(href, wdForm.value.url).pathname.replace(/\/+$/, '')
+    const rel = full.startsWith(base) ? full.slice(base.length) : full
+    return decodePathOnce(rel || '/')
+  } catch {
+    return decodePathOnce(href)
+  }
+}
+
+async function loadWdPick(path: string) {
+  wdPickLoading.value = true
+  wdPickMsg.value = ''
+  try {
+    wdPickEntries.value = await api.webdavList(wdPickSource(), path)
+  } catch (e: any) {
+    wdPickEntries.value = []
+    wdPickMsg.value = humanizeApiError(e)
+  } finally {
+    wdPickLoading.value = false
+  }
+}
+
+async function openWdPicker() {
+  if (!wdForm.value.url.trim()) {
+    wdMsg.value = '先填服务器地址，再选择目录'
+    wdMsgOk.value = false
+    return
+  }
+  wdPickStack.value = []
+  wdPickEntries.value = []
+  wdPickMsg.value = ''
+  wdPickOpen.value = true
+  await loadWdPick('')
+}
+
+async function enterWdPick(e: WebdavEntry) {
+  if (!e.isDir) return
+  wdPickStack.value.push({ path: e.href, name: e.name })
+  await loadWdPick(e.href)
+}
+
+async function wdPickUp() {
+  if (!wdPickStack.value.length) return
+  wdPickStack.value.pop()
+  const parent = wdPickStack.value[wdPickStack.value.length - 1]
+  await loadWdPick(parent?.path || '')
+}
+
+function chooseWdRoot() {
+  const cur = wdPickStack.value[wdPickStack.value.length - 1]
+  wdForm.value.root = cur ? wdRootFromHref(cur.path) : ''
+  wdPickOpen.value = false
+  wdMsg.value = wdForm.value.root ? `已选择根目录：${wdForm.value.root}` : '已选择服务器根目录'
+  wdMsgOk.value = true
 }
 
 async function testWd() {
@@ -753,9 +881,31 @@ async function clearHistory() {
               </span>
             </div>
             <div class="sdiv"></div>
-            <div class="srow srow-clickable" @click="exportBackup">
+            <div class="srow">
+              <div class="srow-left">
+                <span class="srow-title">大屏遥控模式</span>
+                <span class="srow-dim">方向键移动焦点 · Enter 确认 · Backspace 返回</span>
+              </div>
+              <el-switch :model-value="tvMode" @change="changeTvMode" />
+            </div>
+            <template v-if="!isStandalone">
+              <div class="sdiv"></div>
+              <div class="srow srow-clickable" @click="installApp">
+                <span class="srow-title">安装到桌面</span>
+                <span class="srow-val">{{ canInstall ? '可安装为独立应用' : (isIOS ? 'Safari 添加到主屏幕' : '使用浏览器菜单安装') }}</span>
+                <span class="arrow">›</span>
+              </div>
+            </template>
+            <div class="sdiv"></div>
+            <div class="srow srow-clickable" @click="exportBackup()">
               <span class="srow-title">导出备份</span>
-              <span class="srow-val">配置 / 收藏 / 历史 / 偏好</span>
+              <span class="srow-val">含网盘密码，仅自己保存</span>
+              <span class="arrow">›</span>
+            </div>
+            <div class="sdiv"></div>
+            <div class="srow srow-clickable" @click="exportBackup(true)">
+              <span class="srow-title">导出脱敏备份</span>
+              <span class="srow-val">不含网盘密码，可分享 / 排查问题</span>
               <span class="arrow">›</span>
             </div>
             <div class="sdiv"></div>
@@ -826,6 +976,12 @@ async function clearHistory() {
                 <p>· 网络请求只发往你填写的第三方站源 / 网盘地址。</p>
                 <p>· 是否启用账号登录由部署者通过 -user / -pass 决定；启用后账号仅用于本机鉴权。</p>
                 <p>· 本应用为播放器前端，不提供、不存储、不分发任何影视内容；内容全部来自你自行填写的第三方接口。</p>
+              </div>
+              <div class="sdiv"></div>
+              <div class="srow srow-clickable" @click="revokePrivacy">
+                <span class="srow-title">撤回隐私同意</span>
+                <span class="srow-val warn-text">重新确认</span>
+                <span class="arrow" style="margin-left:8px">›</span>
               </div>
             </template>
             <div class="sdiv"></div>
@@ -916,7 +1072,10 @@ async function clearHistory() {
         class="wd-input"
       />
       <p v-if="wdHasSavedPass" class="wd-hint">密码已保存在服务端，留空即不修改；要清空请删掉挂载后重新添加。</p>
-      <el-input v-model="wdForm.root" placeholder="挂载根路径，如 /影视（可留空 = 根目录）" clearable class="wd-input" />
+      <div class="wd-root-row">
+        <el-input v-model="wdForm.root" placeholder="挂载根路径，如 /影视（可留空 = 根目录）" clearable class="wd-input" />
+        <el-button size="small" :disabled="!wdForm.url.trim()" @click="openWdPicker">选择目录</el-button>
+      </div>
       <p v-if="wdMsg" class="wd-msg" :class="{ ok: wdMsgOk }">{{ wdMsg }}</p>
     </div>
     <template #footer>
@@ -928,6 +1087,42 @@ async function clearHistory() {
         <div>
           <el-button @click="wdEditOpen = false">取消</el-button>
           <el-button type="primary" @click="saveWd">保存</el-button>
+        </div>
+      </div>
+    </template>
+  </el-dialog>
+
+  <!-- 网盘根目录选择器 -->
+  <el-dialog
+    v-model="wdPickOpen"
+    title="选择根目录"
+    width="min(560px, 92vw)"
+    append-to-body
+  >
+    <div class="wd-pick">
+      <div class="wd-pick-crumb">{{ wdPickLabel() }}</div>
+      <div v-if="wdPickLoading" class="wd-pick-empty">正在读取目录…</div>
+      <div v-else-if="wdPickMsg" class="wd-msg">{{ wdPickMsg }}</div>
+      <div v-else-if="!wdPickDirs.length" class="wd-pick-empty">这个目录下没有子目录</div>
+      <div v-else class="wd-pick-list">
+        <button
+          v-for="e in wdPickDirs"
+          :key="e.href"
+          class="wd-pick-row"
+          @click="enterWdPick(e)"
+        >
+          <span class="wd-pick-icon" aria-hidden="true">📁</span>
+          <span class="wd-pick-name">{{ e.name }}</span>
+          <span class="wd-pick-arrow">›</span>
+        </button>
+      </div>
+    </div>
+    <template #footer>
+      <div class="wd-footer">
+        <el-button :disabled="!wdPickStack.length || wdPickLoading" @click="wdPickUp">上级目录</el-button>
+        <div>
+          <el-button @click="wdPickOpen = false">取消</el-button>
+          <el-button type="primary" :disabled="wdPickLoading" @click="chooseWdRoot">选择当前目录</el-button>
         </div>
       </div>
     </template>
@@ -1096,6 +1291,42 @@ async function clearHistory() {
 .wd-msg { font-size: 13px; color: var(--warn); margin: 0; }
 .wd-msg.ok { color: #b7f0bc; }
 .wd-hint { font-size: 12px; color: var(--dim); margin: -2px 0 0; line-height: 1.5; }
+.wd-root-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.wd-root-row .el-input { flex: 1; min-width: 0; }
+.wd-pick-crumb {
+  font-size: 13px;
+  color: var(--sub);
+  padding: 0 0 10px;
+  border-bottom: 1px solid var(--border);
+  margin-bottom: 8px;
+  word-break: break-all;
+}
+.wd-pick-list {
+  max-height: 50vh;
+  overflow-y: auto;
+}
+.wd-pick-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 10px 8px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--txt);
+  text-align: left;
+  cursor: pointer;
+}
+.wd-pick-row:hover { background: var(--card-hi); }
+.wd-pick-icon { font-size: 18px; }
+.wd-pick-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wd-pick-arrow { color: var(--dim); font-size: 18px; }
+.wd-pick-empty { color: var(--dim); text-align: center; padding: 30px 12px; font-size: 13px; }
 
 /* ===== 识别影视 ===== */
 .srow-disabled {
