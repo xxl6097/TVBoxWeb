@@ -158,6 +158,10 @@ func Handler() *http.ServeMux {
 	mux.HandleFunc("/api/webdav/history/remove", hWdHistoryRemove)
 	mux.HandleFunc("/api/webdav/history/clear", hWdHistoryClear)
 
+	// 播放历史 / 收藏同步到用户自己的 WebDAV
+	mux.HandleFunc("/api/sync/upload", hSyncUpload)
+	mux.HandleFunc("/api/sync/download", hSyncDownload)
+
 	mux.HandleFunc("/api/direct", hDirect)
 	mux.HandleFunc("/api/privacy", hPrivacy)
 	mux.HandleFunc("/api/backup", hBackup)
@@ -1887,6 +1891,100 @@ func hWdHistoryRemove(w http.ResponseWriter, r *http.Request) {
 func hWdHistoryClear(w http.ResponseWriter, r *http.Request) {
 	store.ClearWdHistory()
 	ok(w, map[string]any{"ok": true})
+}
+
+// ---------- 历史 / 收藏云端同步 ----------
+
+func findWebdavSource(id string) (model.WebdavSource, bool) {
+	if id == "" {
+		return model.WebdavSource{}, false
+	}
+	for _, s := range store.WebdavSources() {
+		if s.ID == id {
+			return s, true
+		}
+	}
+	return model.WebdavSource{}, false
+}
+
+// hSyncUpload 把本机播放历史/收藏写入指定 WebDAV 源的同步文件。
+func hSyncUpload(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		fail(w, http.StatusMethodNotAllowed, "只支持 POST")
+		return
+	}
+	var req struct {
+		SourceID string `json:"sourceId"`
+		Path     string `json:"path"`
+	}
+	if err := body(r, &req); err != nil {
+		fail(w, 400, "参数错误")
+		return
+	}
+	src, okSrc := findWebdavSource(req.SourceID)
+	if !okSrc {
+		fail(w, 400, "请选择一个有效的 WebDAV 网盘")
+		return
+	}
+	data := store.SyncSnapshot()
+	b, err := json.MarshalIndent(data, "", "  ")
+	if err != nil {
+		fail(w, 500, "生成同步文件失败："+err.Error())
+		return
+	}
+	target := webdav.SyncURL(src, req.Path)
+	if err := webdav.PutCtx(r.Context(), src, target, b); err != nil {
+		fail(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	ok(w, map[string]any{
+		"ok": true, "path": target,
+		"history":   len(data.History) + len(data.WdHistory),
+		"favorites": len(data.Favorites),
+		"groups":    len(data.FavGroups),
+	})
+}
+
+// hSyncDownload 从指定 WebDAV 源读取同步文件并合并到本地（只增不删）。
+func hSyncDownload(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		fail(w, http.StatusMethodNotAllowed, "只支持 POST")
+		return
+	}
+	var req struct {
+		SourceID string `json:"sourceId"`
+		Path     string `json:"path"`
+	}
+	if err := body(r, &req); err != nil {
+		fail(w, 400, "参数错误")
+		return
+	}
+	src, okSrc := findWebdavSource(req.SourceID)
+	if !okSrc {
+		fail(w, 400, "请选择一个有效的 WebDAV 网盘")
+		return
+	}
+	target := webdav.SyncURL(src, req.Path)
+	raw, err := webdav.GetCtx(r.Context(), src, target)
+	if err != nil {
+		fail(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	var data store.SyncData
+	if err := json.Unmarshal(raw, &data); err != nil {
+		fail(w, 400, "同步文件不是合法 JSON："+err.Error())
+		return
+	}
+	if data.App != "" && data.App != "yezhen" {
+		fail(w, 400, "同步文件格式不正确：不是夜帧影视的同步数据")
+		return
+	}
+	if len(data.History) == 0 && len(data.WdHistory) == 0 && len(data.Favorites) == 0 && len(data.FavGroups) == 0 {
+		fail(w, 400, "同步文件里没有播放历史或收藏")
+		return
+	}
+	res := store.MergeSync(data)
+	ok(w, map[string]any{"ok": true, "merged": res})
 }
 
 // ---------- 直连 / 隐私 ----------

@@ -672,6 +672,206 @@ func ClearHistory() { mu.Lock(); data.Hist = nil; rebuildIndexes(); mu.Unlock();
 
 // ---------- 收藏 ----------
 
+// SyncData 是上传到用户 WebDAV 的播放历史/收藏同步文件。
+// 只包含跨设备有意义的数据，不包含订阅、口令、网盘密码等本机配置。
+type SyncData struct {
+	App        string            `json:"app"`
+	Version    int               `json:"version"`
+	ExportedAt int64             `json:"exportedAt"`
+	History    []HistItem        `json:"history"`
+	WdHistory  []model.WdHistory `json:"wdHistory"`
+	Favorites  []FavItem         `json:"favorites"`
+	FavGroups  []FavGroup        `json:"favGroups"`
+}
+
+// SyncMergeResult 描述一次云端合并实际新增/更新了多少数据。
+type SyncMergeResult struct {
+	HistoryAdded   int `json:"historyAdded"`
+	HistoryUpdated int `json:"historyUpdated"`
+	WdAdded        int `json:"wdAdded"`
+	FavoritesAdded int `json:"favoritesAdded"`
+	GroupsAdded    int `json:"groupsAdded"`
+}
+
+// SyncSnapshot 导出播放历史与收藏（含分组）用于上传云端。
+func SyncSnapshot() SyncData {
+	mu.RLock()
+	defer mu.RUnlock()
+	out := SyncData{
+		App:        "yezhen",
+		Version:    1,
+		ExportedAt: time.Now().UnixMilli(),
+		History:    append([]HistItem(nil), data.Hist...),
+		WdHistory:  append([]model.WdHistory(nil), data.WdHist...),
+		Favorites:  append([]FavItem(nil), data.Fav...),
+		FavGroups:  append([]FavGroup(nil), data.FavGroups...),
+	}
+	return out
+}
+
+func unionEps(a, b []int) []int {
+	seen := make(map[int]bool, len(a)+len(b))
+	var out []int
+	for _, list := range [][]int{a, b} {
+		for _, v := range list {
+			if !seen[v] {
+				seen[v] = true
+				out = append(out, v)
+			}
+		}
+	}
+	if len(out) > 200 {
+		out = out[len(out)-200:]
+	}
+	return out
+}
+
+// MergeSync 把云端数据合并进本地：只增不删，同一条记录取更新时间较新的。
+// 收藏分组优先按 id 对齐，其次按名称；云端已存在的本地数据不会被覆盖删除。
+func MergeSync(d SyncData) SyncMergeResult {
+	res := SyncMergeResult{}
+	mu.Lock()
+
+	// 1) 分组：本地 id → 下标；同名分组映射到本地 id
+	groupByID := map[string]int{}
+	groupByName := map[string]string{}
+	for i, g := range data.FavGroups {
+		groupByID[g.ID] = i
+		if g.Name != "" {
+			if _, ok := groupByName[g.Name]; !ok {
+				groupByName[g.Name] = g.ID
+			}
+		}
+	}
+	remoteToLocal := map[string]string{}
+	for _, g := range d.FavGroups {
+		if g.ID == "" && g.Name == "" {
+			continue
+		}
+		if i, ok := groupByID[g.ID]; ok {
+			remoteToLocal[g.ID] = data.FavGroups[i].ID
+			continue
+		}
+		if id, ok := groupByName[g.Name]; ok && g.Name != "" {
+			remoteToLocal[g.ID] = id
+			continue
+		}
+		ng := g
+		if ng.ID == "" {
+			ng.ID = genID()
+		}
+		if ng.Time == 0 {
+			ng.Time = time.Now().Unix()
+		}
+		data.FavGroups = append(data.FavGroups, ng)
+		groupByID[ng.ID] = len(data.FavGroups) - 1
+		if ng.Name != "" {
+			groupByName[ng.Name] = ng.ID
+		}
+		remoteToLocal[g.ID] = ng.ID
+		res.GroupsAdded++
+	}
+
+	// 2) 收藏：按 siteKey+vodId 去重
+	favIdx := map[string]int{}
+	for i, f := range data.Fav {
+		favIdx[histKey(f.SiteKey, f.VodID)] = i
+	}
+	for _, f := range d.Favorites {
+		if f.SiteKey == "" || f.VodID == "" {
+			continue
+		}
+		if mapped, ok := remoteToLocal[f.GroupID]; ok {
+			f.GroupID = mapped
+		}
+		key := histKey(f.SiteKey, f.VodID)
+		if i, ok := favIdx[key]; ok {
+			local := &data.Fav[i]
+			if local.GroupID == "" && f.GroupID != "" {
+				local.GroupID = f.GroupID
+			}
+			if local.Name == "" {
+				local.Name = f.Name
+			}
+			if local.Pic == "" {
+				local.Pic = f.Pic
+			}
+			if local.SiteName == "" {
+				local.SiteName = f.SiteName
+			}
+			continue
+		}
+		if f.GroupID != "" {
+			if _, ok := groupByID[f.GroupID]; !ok {
+				f.GroupID = ""
+			}
+		}
+		data.Fav = append(data.Fav, f)
+		favIdx[key] = len(data.Fav) - 1
+		res.FavoritesAdded++
+	}
+
+	// 3) 点播历史：同一条取更新时间较新的，已看集数取并集
+	histIdxLocal := map[string]int{}
+	for i, h := range data.Hist {
+		histIdxLocal[histKey(h.SiteKey, h.VodID)] = i
+	}
+	for _, h := range d.History {
+		if h.SiteKey == "" || h.VodID == "" {
+			continue
+		}
+		key := histKey(h.SiteKey, h.VodID)
+		if i, ok := histIdxLocal[key]; ok {
+			local := &data.Hist[i]
+			local.WatchedEps = unionEps(local.WatchedEps, h.WatchedEps)
+			if h.Time > local.Time {
+				eps := local.WatchedEps
+				*local = h
+				local.WatchedEps = unionEps(eps, h.WatchedEps)
+				res.HistoryUpdated++
+			}
+			continue
+		}
+		data.Hist = append(data.Hist, h)
+		histIdxLocal[key] = len(data.Hist) - 1
+		res.HistoryAdded++
+	}
+	sort.SliceStable(data.Hist, func(i, j int) bool { return data.Hist[i].Time > data.Hist[j].Time })
+	if len(data.Hist) > 40 {
+		data.Hist = data.Hist[:40]
+	}
+
+	// 4) 网盘历史：按 srcId+vodName 对齐
+	wdIdxLocal := map[string]int{}
+	for i, h := range data.WdHist {
+		wdIdxLocal[wdKey(h.SrcID, h.VodName)] = i
+	}
+	for _, h := range d.WdHistory {
+		if h.SrcID == "" || h.VodName == "" {
+			continue
+		}
+		key := wdKey(h.SrcID, h.VodName)
+		if i, ok := wdIdxLocal[key]; ok {
+			if h.Time > data.WdHist[i].Time {
+				data.WdHist[i] = h
+			}
+			continue
+		}
+		data.WdHist = append(data.WdHist, h)
+		wdIdxLocal[key] = len(data.WdHist) - 1
+		res.WdAdded++
+	}
+	sort.SliceStable(data.WdHist, func(i, j int) bool { return data.WdHist[i].Time > data.WdHist[j].Time })
+	if len(data.WdHist) > maxWdHistory {
+		data.WdHist = data.WdHist[:maxWdHistory]
+	}
+
+	rebuildIndexes()
+	mu.Unlock()
+	flush()
+	return res
+}
+
 func Favorites() []FavItem { mu.RLock(); defer mu.RUnlock(); return data.Fav }
 
 func IsFavorite(siteKey, vodID string) bool {

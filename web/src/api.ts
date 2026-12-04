@@ -414,6 +414,23 @@ export const api = {
   removeWdHistory: (h: any) => post('/webdav/history/remove', h),
   clearWebdavHistory: () => post('/webdav/history/clear'),
 
+  // 播放历史 / 收藏同步到用户自己的 WebDAV
+  syncUpload: (sourceId: string, path: string) =>
+    post<{ ok: boolean; path: string; history: number; favorites: number; groups: number }>(
+      '/sync/upload', { sourceId, path }
+    ),
+  syncDownload: (sourceId: string, path: string) =>
+    post<{
+      ok: boolean
+      merged: {
+        historyAdded: number
+        historyUpdated: number
+        wdAdded: number
+        favoritesAdded: number
+        groupsAdded: number
+      }
+    }>('/sync/download', { sourceId, path }),
+
   directList: () => get<string[]>('/direct'),
   pushDirect: (url: string) => post('/direct', { url }),
   privacy: () => get<{ agreed: boolean; guideDone: boolean }>('/privacy'),

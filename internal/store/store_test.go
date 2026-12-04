@@ -442,3 +442,62 @@ func TestSkipCfgPersisted(t *testing.T) {
 		t.Fatalf("重启后应仍在，got %+v own=%v", cfg, own)
 	}
 }
+
+func TestMergeSync(t *testing.T) {
+	initTemp(t)
+	// 本地数据
+	storeGroup := CreateFavGroup("本地组")
+	ToggleFavorite(FavItem{SiteKey: "s1", VodID: "1", Name: "本地影片", GroupID: storeGroup.ID})
+	UpdateHistoryPos(HistItem{SiteKey: "s1", VodID: "1", Name: "本地影片", EpIndex: 1, Pos: 1000, Dur: 2000, Time: 100})
+	localGroupID := storeGroup.ID
+
+	remote := SyncData{
+		App: "yezhen", Version: 1,
+		FavGroups: []FavGroup{
+			{ID: "rg-new", Name: "远程组", Time: 10},
+			{ID: "rg-same", Name: "本地组", Time: 20}, // 同名应映射到本地分组
+		},
+		Favorites: []FavItem{
+			{SiteKey: "s2", VodID: "2", Name: "远程影片", GroupID: "rg-new"},
+			{SiteKey: "s1", VodID: "1", Name: "本地影片", GroupID: "rg-same"},
+		},
+		History: []HistItem{
+			{SiteKey: "s2", VodID: "2", Name: "远程影片", EpIndex: 3, Pos: 5000, Dur: 9000, Time: 200, WatchedEps: []int{1, 2, 3}},
+			{SiteKey: "s1", VodID: "1", Name: "本地影片", EpIndex: 2, Pos: 6000, Dur: 9000, Time: 300, WatchedEps: []int{1, 2}},
+			{SiteKey: "s3", VodID: "3", Name: "更旧影片", Time: 50},
+		},
+		WdHistory: []model.WdHistory{
+			{SrcID: "wd", VodName: "网盘影片", EpIndex: 1, Pos: 100, Dur: 200, Time: 400},
+		},
+	}
+	res := MergeSync(remote)
+	if res.GroupsAdded != 1 || res.FavoritesAdded != 1 || res.HistoryAdded != 2 || res.WdAdded != 1 {
+		t.Fatalf("合并计数不符: %+v", res)
+	}
+	// 同名分组映射成功后，已有收藏被补进本地组
+	favs := Favorites()
+	if !slices.ContainsFunc(favs, func(f FavItem) bool { return f.SiteKey == "s1" && f.VodID == "1" && f.GroupID == localGroupID }) {
+		t.Fatalf("本地收藏未映射到本地分组: %+v", favs)
+	}
+	// 远程新收藏落到新分组
+	var newGroupID string
+	for _, g := range FavGroupList() {
+		if g.Name == "远程组" {
+			newGroupID = g.ID
+		}
+	}
+	if !slices.ContainsFunc(favs, func(f FavItem) bool { return f.SiteKey == "s2" && f.VodID == "2" && f.GroupID == newGroupID }) {
+		t.Fatalf("远程收藏未落到新分组: %+v", favs)
+	}
+	// 同一条历史取更新时间较新的，并保留已看集数并集
+	h, ok := FindHistory("s1", "1")
+	if !ok || h.Pos != 6000 || h.EpIndex != 2 {
+		t.Fatalf("历史未按较新记录合并: %+v", h)
+	}
+	if !slices.Contains(h.WatchedEps, 1) || !slices.Contains(h.WatchedEps, 2) {
+		t.Fatalf("已看集数并集丢失: %+v", h.WatchedEps)
+	}
+	if _, ok := FindHistory("s3", "3"); !ok {
+		t.Fatal("新历史未合入")
+	}
+}

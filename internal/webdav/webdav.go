@@ -2,10 +2,13 @@
 package webdav
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/xml"
 	"fmt"
+	"io"
+	"net/http"
 	"net/url"
 	"regexp"
 	"sort"
@@ -671,3 +674,87 @@ func xmlList(xmlStr string) []model.WebdavEntry {
 }
 
 var _ = fmt.Sprintf
+
+// ---------- 同步文件读写 ----------
+
+const syncMaxBytes = 16 << 20 // 16MB
+
+// SyncURL 把同步路径拼到 WebDAV 挂载根下。path 为空时用默认文件名。
+func SyncURL(src model.WebdavSource, path string) string {
+	p := strings.TrimSpace(path)
+	if p == "" {
+		p = "/yezhen-sync.json"
+	}
+	if !strings.HasPrefix(p, "/") {
+		p = "/" + p
+	}
+	base := strings.TrimRight(OriginOf(src.URL)+MountHref(src), "/")
+	return base + safePath(p)
+}
+
+// GetCtx 读取 WebDAV 上的文件。
+func GetCtx(ctx context.Context, src model.WebdavSource, rawURL string) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("User-Agent", httpc.UA)
+	for k, v := range AuthHeader(src) {
+		req.Header.Set(k, v)
+	}
+	res, err := httpc.StreamClient.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("读取云端文件失败：%v", err)
+	}
+	defer res.Body.Close()
+	if res.StatusCode == http.StatusNotFound {
+		return nil, fmt.Errorf("云端还没有同步文件")
+	}
+	if res.StatusCode >= 400 {
+		return nil, fmt.Errorf("读取云端文件失败：HTTP %d", res.StatusCode)
+	}
+	b, err := io.ReadAll(io.LimitReader(res.Body, syncMaxBytes+1))
+	if err != nil {
+		return nil, fmt.Errorf("读取云端文件失败：%v", err)
+	}
+	if len(b) > syncMaxBytes {
+		return nil, fmt.Errorf("同步文件过大（上限 16MB）")
+	}
+	return b, nil
+}
+
+// PutCtx 写入 WebDAV 文件（覆盖）。
+func PutCtx(ctx context.Context, src model.WebdavSource, rawURL string, data []byte) error {
+	if len(data) > syncMaxBytes {
+		return fmt.Errorf("同步文件过大（上限 16MB）")
+	}
+	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPut, rawURL, bytes.NewReader(data))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("User-Agent", httpc.UA)
+	req.Header.Set("Content-Type", "application/json; charset=utf-8")
+	for k, v := range AuthHeader(src) {
+		req.Header.Set(k, v)
+	}
+	res, err := httpc.StreamClient.Do(req)
+	if err != nil {
+		return fmt.Errorf("写入云端文件失败：%v", err)
+	}
+	defer res.Body.Close()
+	// 部分网盘成功也返回 200/201/204，统一放行
+	if res.StatusCode >= 200 && res.StatusCode < 300 {
+		return nil
+	}
+	if res.StatusCode == http.StatusUnauthorized {
+		return fmt.Errorf("写入云端文件失败：用户名或密码错误")
+	}
+	if res.StatusCode == http.StatusNotFound || res.StatusCode == http.StatusConflict {
+		return fmt.Errorf("写入云端文件失败：目录不存在（请先在网盘里创建同步目录）")
+	}
+	return fmt.Errorf("写入云端文件失败：HTTP %d", res.StatusCode)
+}

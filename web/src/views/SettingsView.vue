@@ -209,6 +209,75 @@ const wdPickDirs    = computed(() => wdPickEntries.value.filter((e) => e.isDir))
 const confirmClear = ref(false)
 let   ccTimer = 0
 
+// ===== 云端同步（WebDAV） =====
+const SYNC_SRC_KEY = 'yz_sync_source'
+const SYNC_PATH_KEY = 'yz_sync_path'
+function readLocal(key: string, def: string): string {
+  try { return localStorage.getItem(key) || def } catch { return def }
+}
+function writeLocal(key: string, v: string) {
+  try { localStorage.setItem(key, v) } catch { /* ignore */ }
+}
+const syncSourceId = ref(readLocal(SYNC_SRC_KEY, ''))
+const syncPath = ref(readLocal(SYNC_PATH_KEY, '/yezhen-sync.json'))
+const syncBusy = ref<'' | 'up' | 'down'>('')
+const syncMsg = ref('')
+const syncOk = ref(false)
+
+function saveSyncCfg() {
+  writeLocal(SYNC_SRC_KEY, syncSourceId.value)
+  writeLocal(SYNC_PATH_KEY, syncPath.value.trim() || '/yezhen-sync.json')
+}
+function syncTarget(): boolean {
+  if (!syncSourceId.value) {
+    syncMsg.value = '先选择一个 WebDAV 网盘'
+    syncOk.value = false
+    return false
+  }
+  saveSyncCfg()
+  return true
+}
+async function syncUpload() {
+  if (!syncTarget()) return
+  syncBusy.value = 'up'
+  syncMsg.value = ''
+  try {
+    const r = await api.syncUpload(syncSourceId.value, syncPath.value.trim())
+    syncOk.value = true
+    syncMsg.value = `已上传：历史 ${r.history} 条、收藏 ${r.favorites} 部、分组 ${r.groups} 个`
+  } catch (e: any) {
+    syncOk.value = false
+    syncMsg.value = '上传失败：' + humanizeApiError(e)
+  } finally {
+    syncBusy.value = ''
+  }
+}
+async function syncDownload() {
+  if (!syncTarget()) return
+  try {
+    await ElMessageBox.confirm(
+      '从云端读取播放历史与收藏并合并到本地。同一记录会取较新的，本地已有数据不会被删除。',
+      '从云端合并',
+      { confirmButtonText: '开始合并', cancelButtonText: '取消' }
+    )
+  } catch {
+    return
+  }
+  syncBusy.value = 'down'
+  syncMsg.value = ''
+  try {
+    const r = await api.syncDownload(syncSourceId.value, syncPath.value.trim())
+    const m = r.merged
+    syncOk.value = true
+    syncMsg.value = `合并完成：新增历史 ${m.historyAdded}、更新 ${m.historyUpdated}、网盘记录 ${m.wdAdded}、收藏 ${m.favoritesAdded}、分组 ${m.groupsAdded}`
+  } catch (e: any) {
+    syncOk.value = false
+    syncMsg.value = '合并失败：' + humanizeApiError(e)
+  } finally {
+    syncBusy.value = ''
+  }
+}
+
 // ===== 关于 =====
 const showPrivacy = ref(false)
 const appVersion  = ref('加载中...')
@@ -244,6 +313,9 @@ async function load() {
   enabledKeys.value = new Set(list.filter((s: Site) => s.enabled).map((s: Site) => s.key))
   wdSources.value   = wdList
   liveSources.value = liveList
+  if (!wdList.some((x) => x.id === syncSourceId.value)) {
+    syncSourceId.value = wdList[0]?.id || ''
+  }
 
   // 加载版本信息 + 各网盘上次识别到的数量（用于「识别影视」入口摘要）
   loadVersionInfo()
@@ -930,6 +1002,50 @@ async function clearHistory() {
               <span class="arrow">›</span>
             </div>
           </div>
+
+          <div class="section-label">云端同步</div>
+          <div class="card">
+            <div class="srow">
+              <div class="srow-left">
+                <span class="srow-title">同步播放历史 / 收藏</span>
+                <span class="srow-dim">写入你自己的 WebDAV，供多台设备合并使用</span>
+              </div>
+            </div>
+            <template v-if="wdSources.length">
+              <div class="sdiv"></div>
+              <div class="sync-row">
+                <el-select v-model="syncSourceId" placeholder="选择 WebDAV 网盘" @change="saveSyncCfg">
+                  <el-option v-for="s in wdSources" :key="s.id" :label="s.name" :value="s.id" />
+                </el-select>
+                <el-input
+                  v-model="syncPath"
+                  placeholder="/yezhen-sync.json"
+                  clearable
+                  @change="saveSyncCfg"
+                />
+              </div>
+              <div class="sdiv"></div>
+              <div class="sync-actions">
+                <el-button :loading="syncBusy === 'up'" :disabled="!!syncBusy" @click="syncUpload">
+                  上传到云端
+                </el-button>
+                <el-button :loading="syncBusy === 'down'" :disabled="!!syncBusy" @click="syncDownload">
+                  从云端合并
+                </el-button>
+              </div>
+              <p v-if="syncMsg" class="wd-msg" :class="{ ok: syncOk }">{{ syncMsg }}</p>
+              <p class="note" style="padding:10px 18px 14px">
+                合并只增不删；同一条历史会取更新时间较新的记录。上传会覆盖云端同步文件。
+              </p>
+            </template>
+            <template v-else>
+              <div class="sdiv"></div>
+              <p class="note" style="padding:12px 18px 16px">
+                先添加一个 WebDAV 网盘，才能把历史/收藏同步到云端。
+                <el-button size="small" style="margin-left:8px" @click="navKey = 'webdav'">去添加</el-button>
+              </p>
+            </template>
+          </div>
         </template>
 
         <!-- ========== 关于 ========== -->
@@ -1327,6 +1443,18 @@ async function clearHistory() {
 .wd-pick-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .wd-pick-arrow { color: var(--dim); font-size: 18px; }
 .wd-pick-empty { color: var(--dim); text-align: center; padding: 30px 12px; font-size: 13px; }
+.sync-row {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 18px;
+}
+.sync-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 12px 18px 4px;
+}
 
 /* ===== 识别影视 ===== */
 .srow-disabled {
