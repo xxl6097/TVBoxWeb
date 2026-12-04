@@ -501,3 +501,20 @@ func TestMergeSync(t *testing.T) {
 		t.Fatal("新历史未合入")
 	}
 }
+
+func TestSyncConfigDefaultsAndClamp(t *testing.T) {
+	initTemp(t)
+	c := GetSyncConfig()
+	if c.Path != "/yezhen-sync.json" || c.IntervalMin != 15 {
+		t.Fatalf("默认值不符: %+v", c)
+	}
+	SetSyncConfig(SyncConfig{SourceID: "s1", AutoUpload: true, MergeOnStart: true, IntervalMin: 0})
+	c = GetSyncConfig()
+	if c.Path != "/yezhen-sync.json" || c.IntervalMin != 15 || !c.AutoUpload || !c.MergeOnStart {
+		t.Fatalf("保存后配置不符: %+v", c)
+	}
+	SetSyncConfig(SyncConfig{SourceID: "s1", Path: "/a.json", IntervalMin: 5000})
+	if got := GetSyncConfig().IntervalMin; got != 1440 {
+		t.Fatalf("间隔应上限 1440，实际 %d", got)
+	}
+}

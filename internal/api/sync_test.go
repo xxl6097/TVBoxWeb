@@ -98,3 +98,99 @@ func TestSyncUploadDownload(t *testing.T) {
 		t.Fatalf("合并结果不符: %s", rr.Body.String())
 	}
 }
+
+func TestSyncConfigAPI(t *testing.T) {
+	if err := store.Init(filepath.Join(t.TempDir(), "store.json")); err != nil {
+		t.Fatal(err)
+	}
+	store.SaveWebdavSource(model.WebdavSource{ID: "sync", Name: "sync", URL: "https://dav.example.com"})
+
+	body := strings.NewReader(`{"sourceId":"sync","path":"/yezhen-sync.json","autoUpload":true,"mergeOnStart":true,"intervalMin":10}`)
+	req := httptest.NewRequest(http.MethodPost, "/api/sync/config", body)
+	req.Header.Set("Content-Type", "application/json")
+	rr := httptest.NewRecorder()
+	hSyncConfig(rr, req)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("save config status=%d body=%s", rr.Code, rr.Body.String())
+	}
+
+	req = httptest.NewRequest(http.MethodGet, "/api/sync/config", nil)
+	rr = httptest.NewRecorder()
+	hSyncConfig(rr, req)
+	if !strings.Contains(rr.Body.String(), `"autoUpload":true`) || !strings.Contains(rr.Body.String(), `"intervalMin":10`) {
+		t.Fatalf("config response = %s", rr.Body.String())
+	}
+}
+
+// 自动同步：先合并云端再上传；内容没变时不重复上传。
+func TestAutoSyncMergeThenUpload(t *testing.T) {
+	var mu sync.Mutex
+	var cloud []byte
+	var puts int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		switch r.Method {
+		case http.MethodPut:
+			puts++
+			cloud, _ = io.ReadAll(r.Body)
+			w.WriteHeader(http.StatusCreated)
+		case http.MethodGet:
+			if cloud == nil {
+				http.NotFound(w, r)
+				return
+			}
+			_, _ = w.Write(cloud)
+		}
+	}))
+	defer srv.Close()
+
+	if err := store.Init(filepath.Join(t.TempDir(), "store.json")); err != nil {
+		t.Fatal(err)
+	}
+	src := model.WebdavSource{ID: "sync", Name: "sync", URL: srv.URL}
+	store.SaveWebdavSource(src)
+	store.UpdateHistoryPos(store.HistItem{SiteKey: "s1", VodID: "1", Name: "影片", EpIndex: 1, Pos: 100, Dur: 1000})
+
+	cfg := store.GetSyncConfig()
+	cfg.SourceID = "sync"
+	cfg.Path = "/yezhen-sync.json"
+	if err := autoSyncOnce(src, cfg); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	firstPuts := puts
+	if len(cloud) == 0 {
+		mu.Unlock()
+		t.Fatal("首次自动同步未上传")
+	}
+	mu.Unlock()
+	if firstPuts != 1 {
+		t.Fatalf("首次应上传 1 次，实际 %d", firstPuts)
+	}
+
+	// 内容没变：第二次不应再写云端
+	cfg = store.GetSyncConfig()
+	if err := autoSyncOnce(src, cfg); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	if puts != firstPuts {
+		mu.Unlock()
+		t.Fatalf("内容未变却重复上传: %d -> %d", firstPuts, puts)
+	}
+	mu.Unlock()
+
+	// 本地进度变化：应合并云端后重新上传
+	store.UpdateHistoryPos(store.HistItem{SiteKey: "s1", VodID: "1", Name: "影片", EpIndex: 1, Pos: 800, Dur: 1000})
+	cfg = store.GetSyncConfig()
+	if err := autoSyncOnce(src, cfg); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	if puts <= firstPuts {
+		mu.Unlock()
+		t.Fatal("本地变化后未重新上传")
+	}
+	mu.Unlock()
+}

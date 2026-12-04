@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/xml"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -679,6 +680,9 @@ var _ = fmt.Sprintf
 
 const syncMaxBytes = 16 << 20 // 16MB
 
+// ErrSyncNotFound 云端还没有同步文件（由调用方决定是报错还是当作空数据）。
+var ErrSyncNotFound = errors.New("云端还没有同步文件")
+
 // SyncURL 把同步路径拼到 WebDAV 挂载根下。path 为空时用默认文件名。
 func SyncURL(src model.WebdavSource, path string) string {
 	p := strings.TrimSpace(path)
@@ -710,7 +714,7 @@ func GetCtx(ctx context.Context, src model.WebdavSource, rawURL string) ([]byte,
 	}
 	defer res.Body.Close()
 	if res.StatusCode == http.StatusNotFound {
-		return nil, fmt.Errorf("云端还没有同步文件")
+		return nil, ErrSyncNotFound
 	}
 	if res.StatusCode >= 400 {
 		return nil, fmt.Errorf("读取云端文件失败：HTTP %d", res.StatusCode)

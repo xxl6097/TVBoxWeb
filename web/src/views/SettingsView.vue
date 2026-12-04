@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, computed, onMounted } from 'vue'
+import { ref, computed, onMounted, onUnmounted } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessageBox } from 'element-plus'
 import { api, humanizeApiError, getAuthToken, setAuthToken } from '@/api'
@@ -223,28 +223,87 @@ const syncPath = ref(readLocal(SYNC_PATH_KEY, '/yezhen-sync.json'))
 const syncBusy = ref<'' | 'up' | 'down'>('')
 const syncMsg = ref('')
 const syncOk = ref(false)
+const syncAuto = ref(false)
+const syncOnStart = ref(false)
+const syncInterval = ref(15)
+const syncLastUpload = ref(0)
+const syncLastMerge = ref(0)
+const syncLastError = ref('')
 
-function saveSyncCfg() {
+function applySyncConfig(c: any) {
+  if (!c) return
+  syncSourceId.value = c.sourceId || syncSourceId.value
+  syncPath.value = c.path || '/yezhen-sync.json'
+  syncAuto.value = !!c.autoUpload
+  syncOnStart.value = !!c.mergeOnStart
+  syncInterval.value = Number(c.intervalMin) || 15
+  syncLastUpload.value = Number(c.lastUpload) || 0
+  syncLastMerge.value = Number(c.lastMerge) || 0
+  syncLastError.value = String(c.lastError || '')
+}
+
+async function loadSyncConfig() {
+  try {
+    applySyncConfig(await api.syncConfig())
+  } catch { /* 设置页不因同步配置加载失败而报错 */ }
+}
+
+async function saveSyncCfg() {
   writeLocal(SYNC_SRC_KEY, syncSourceId.value)
   writeLocal(SYNC_PATH_KEY, syncPath.value.trim() || '/yezhen-sync.json')
+  try {
+    const c = await api.saveSyncConfig({
+      sourceId: syncSourceId.value,
+      path: syncPath.value.trim() || '/yezhen-sync.json',
+      autoUpload: syncAuto.value,
+      mergeOnStart: syncOnStart.value,
+      intervalMin: syncInterval.value
+    })
+    syncLastError.value = String(c.lastError || '')
+  } catch (e: any) {
+    syncMsg.value = '保存同步配置失败：' + humanizeApiError(e)
+    syncOk.value = false
+  }
 }
+
 function syncTarget(): boolean {
   if (!syncSourceId.value) {
     syncMsg.value = '先选择一个 WebDAV 网盘'
     syncOk.value = false
     return false
   }
-  saveSyncCfg()
   return true
 }
+
+function changeSyncAuto(v: boolean | string | number) {
+  syncAuto.value = !!v
+  void saveSyncCfg()
+  app.showTip(syncAuto.value ? '已开启自动上传' : '已关闭自动上传')
+}
+function changeSyncOnStart(v: boolean | string | number) {
+  syncOnStart.value = !!v
+  void saveSyncCfg()
+  app.showTip(syncOnStart.value ? '下次启动时会自动合并云端数据' : '已关闭启动自动合并')
+}
+function changeSyncInterval(v: number) {
+  syncInterval.value = v
+  void saveSyncCfg()
+}
+function fmtSyncTime(ms: number): string {
+  if (!ms) return '从未'
+  try { return new Date(ms).toLocaleString() } catch { return '—' }
+}
+
 async function syncUpload() {
   if (!syncTarget()) return
+  await saveSyncCfg()
   syncBusy.value = 'up'
   syncMsg.value = ''
   try {
     const r = await api.syncUpload(syncSourceId.value, syncPath.value.trim())
     syncOk.value = true
     syncMsg.value = `已上传：历史 ${r.history} 条、收藏 ${r.favorites} 部、分组 ${r.groups} 个`
+    await loadSyncConfig()
   } catch (e: any) {
     syncOk.value = false
     syncMsg.value = '上传失败：' + humanizeApiError(e)
@@ -263,6 +322,7 @@ async function syncDownload() {
   } catch {
     return
   }
+  await saveSyncCfg()
   syncBusy.value = 'down'
   syncMsg.value = ''
   try {
@@ -270,6 +330,7 @@ async function syncDownload() {
     const m = r.merged
     syncOk.value = true
     syncMsg.value = `合并完成：新增历史 ${m.historyAdded}、更新 ${m.historyUpdated}、网盘记录 ${m.wdAdded}、收藏 ${m.favoritesAdded}、分组 ${m.groupsAdded}`
+    await loadSyncConfig()
   } catch (e: any) {
     syncOk.value = false
     syncMsg.value = '合并失败：' + humanizeApiError(e)
@@ -277,6 +338,15 @@ async function syncDownload() {
     syncBusy.value = ''
   }
 }
+
+// 设置页打开时定期刷新云端同步状态（自动上传由服务端执行）
+let syncStatusTimer = 0
+onMounted(() => {
+  syncStatusTimer = window.setInterval(() => { void loadSyncConfig() }, 30000)
+})
+onUnmounted(() => {
+  if (syncStatusTimer) window.clearInterval(syncStatusTimer)
+})
 
 // ===== 关于 =====
 const showPrivacy = ref(false)
@@ -292,8 +362,8 @@ function goMetrics() {
 onMounted(load)
 
 async function load() {
-  const [st, list, wdList, liveList] = await Promise.all([
-    api.status(), api.sites(), api.webdavSources(), api.liveSources()
+  const [st, list, wdList, liveList, syncCfg] = await Promise.all([
+    api.status(), api.sites(), api.webdavSources(), api.liveSources(), api.syncConfig().catch(() => null)
   ])
   subName.value      = st.subName || ''
   totalSites.value   = st.totalSites
@@ -313,6 +383,7 @@ async function load() {
   enabledKeys.value = new Set(list.filter((s: Site) => s.enabled).map((s: Site) => s.key))
   wdSources.value   = wdList
   liveSources.value = liveList
+  if (syncCfg) applySyncConfig(syncCfg)
   if (!wdList.some((x) => x.id === syncSourceId.value)) {
     syncSourceId.value = wdList[0]?.id || ''
   }
@@ -1034,8 +1105,41 @@ async function clearHistory() {
                 </el-button>
               </div>
               <p v-if="syncMsg" class="wd-msg" :class="{ ok: syncOk }">{{ syncMsg }}</p>
+              <div class="sdiv"></div>
+              <div class="srow">
+                <div class="srow-left">
+                  <span class="srow-title">自动上传</span>
+                  <span class="srow-dim">先合并云端，再把本地变更传回去</span>
+                </div>
+                <el-switch :model-value="syncAuto" @change="changeSyncAuto" />
+              </div>
+              <div class="sdiv"></div>
+              <div class="srow">
+                <div class="srow-left">
+                  <span class="srow-title">启动时自动合并</span>
+                  <span class="srow-dim">服务启动后从云端拉取一次</span>
+                </div>
+                <el-switch :model-value="syncOnStart" @change="changeSyncOnStart" />
+              </div>
+              <div class="sdiv"></div>
+              <div class="srow">
+                <span class="srow-title">自动上传间隔</span>
+                <el-select :model-value="syncInterval" style="width: 140px" @change="changeSyncInterval">
+                  <el-option :value="5" label="5 分钟" />
+                  <el-option :value="15" label="15 分钟" />
+                  <el-option :value="30" label="30 分钟" />
+                  <el-option :value="60" label="1 小时" />
+                  <el-option :value="120" label="2 小时" />
+                </el-select>
+              </div>
+              <div class="sdiv"></div>
+              <div class="srow">
+                <span class="srow-title">最近同步</span>
+                <span class="srow-dim">上传 {{ fmtSyncTime(syncLastUpload) }} · 合并 {{ fmtSyncTime(syncLastMerge) }}</span>
+              </div>
+              <p v-if="syncLastError" class="wd-msg" style="padding:0 18px 12px">{{ syncLastError }}</p>
               <p class="note" style="padding:10px 18px 14px">
-                合并只增不删；同一条历史会取更新时间较新的记录。上传会覆盖云端同步文件。
+                手动上传会覆盖云端文件；自动上传会先合并云端，再上传合并结果。普通合并只增不删，同一条历史取较新记录。
               </p>
             </template>
             <template v-else>

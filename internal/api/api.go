@@ -159,6 +159,7 @@ func Handler() *http.ServeMux {
 	mux.HandleFunc("/api/webdav/history/clear", hWdHistoryClear)
 
 	// 播放历史 / 收藏同步到用户自己的 WebDAV
+	mux.HandleFunc("/api/sync/config", hSyncConfig)
 	mux.HandleFunc("/api/sync/upload", hSyncUpload)
 	mux.HandleFunc("/api/sync/download", hSyncDownload)
 
@@ -1907,6 +1908,30 @@ func findWebdavSource(id string) (model.WebdavSource, bool) {
 	return model.WebdavSource{}, false
 }
 
+// hSyncConfig 读写自动同步配置。
+func hSyncConfig(w http.ResponseWriter, r *http.Request) {
+	switch r.Method {
+	case http.MethodGet:
+		ok(w, store.GetSyncConfig())
+	case http.MethodPost:
+		var cfg store.SyncConfig
+		if err := body(r, &cfg); err != nil {
+			fail(w, 400, "参数错误")
+			return
+		}
+		if cfg.SourceID != "" {
+			if _, okSrc := findWebdavSource(cfg.SourceID); !okSrc {
+				fail(w, 400, "选择的 WebDAV 网盘不存在")
+				return
+			}
+		}
+		store.SetSyncConfig(cfg)
+		ok(w, store.GetSyncConfig())
+	default:
+		fail(w, http.StatusMethodNotAllowed, "不支持的方法")
+	}
+}
+
 // hSyncUpload 把本机播放历史/收藏写入指定 WebDAV 源的同步文件。
 func hSyncUpload(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
@@ -1926,19 +1951,17 @@ func hSyncUpload(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, "请选择一个有效的 WebDAV 网盘")
 		return
 	}
-	data := store.SyncSnapshot()
-	b, err := json.MarshalIndent(data, "", "  ")
+	syncOpMu.Lock()
+	defer syncOpMu.Unlock()
+	data, hash, err := uploadCloudSync(src, req.Path)
 	if err != nil {
-		fail(w, 500, "生成同步文件失败："+err.Error())
-		return
-	}
-	target := webdav.SyncURL(src, req.Path)
-	if err := webdav.PutCtx(r.Context(), src, target, b); err != nil {
 		fail(w, http.StatusBadGateway, err.Error())
 		return
 	}
+	cfg := store.GetSyncConfig()
+	store.SetSyncState(time.Now().UnixMilli(), cfg.LastMerge, hash, "")
 	ok(w, map[string]any{
-		"ok": true, "path": target,
+		"ok": true, "path": webdav.SyncURL(src, req.Path),
 		"history":   len(data.History) + len(data.WdHistory),
 		"favorites": len(data.Favorites),
 		"groups":    len(data.FavGroups),
@@ -1964,19 +1987,15 @@ func hSyncDownload(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, "请选择一个有效的 WebDAV 网盘")
 		return
 	}
-	target := webdav.SyncURL(src, req.Path)
-	raw, err := webdav.GetCtx(r.Context(), src, target)
+	syncOpMu.Lock()
+	defer syncOpMu.Unlock()
+	data, exists, err := readCloudSync(src, req.Path)
 	if err != nil {
 		fail(w, http.StatusBadGateway, err.Error())
 		return
 	}
-	var data store.SyncData
-	if err := json.Unmarshal(raw, &data); err != nil {
-		fail(w, 400, "同步文件不是合法 JSON："+err.Error())
-		return
-	}
-	if data.App != "" && data.App != "yezhen" {
-		fail(w, 400, "同步文件格式不正确：不是夜帧影视的同步数据")
+	if !exists {
+		fail(w, http.StatusNotFound, "云端还没有同步文件")
 		return
 	}
 	if len(data.History) == 0 && len(data.WdHistory) == 0 && len(data.Favorites) == 0 && len(data.FavGroups) == 0 {
@@ -1984,6 +2003,9 @@ func hSyncDownload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	res := store.MergeSync(data)
+	cfg := store.GetSyncConfig()
+	// 合并改变了本地数据，清掉上传哈希，自动同步下一轮会把合并结果补传
+	store.SetSyncState(cfg.LastUpload, time.Now().UnixMilli(), "", "")
 	ok(w, map[string]any{"ok": true, "merged": res})
 }
 

@@ -54,6 +54,17 @@ type Data struct {
 	SiteHealth    map[string]SiteHealthStat    `json:"siteHealth"` // 站源健康度统计
 	FavGroups     []FavGroup                   `json:"favGroups"`  // 收藏分组列表
 
+	// 历史/收藏 WebDAV 自动同步配置与状态。
+	SyncSourceID   string `json:"syncSourceId"`
+	SyncPath       string `json:"syncPath"`
+	SyncAutoUpload bool   `json:"syncAutoUpload"`
+	SyncOnStart    bool   `json:"syncOnStart"`
+	SyncInterval   int    `json:"syncIntervalMin"`
+	SyncLastUpload int64  `json:"syncLastUpload"`
+	SyncLastMerge  int64  `json:"syncLastMerge"`
+	SyncLastHash   string `json:"syncLastHash"`
+	SyncLastError  string `json:"syncLastError"`
+
 	// IgnoreAthical 订阅根部 ignoreAthical 的屏蔽词表（分类 / 类型名关键字）。
 	// 类型带兼容解析：老数据文件里是布尔 true 也能读，不会让整个数据文件解析失败。
 	IgnoreAthical model.IgnoreWords `json:"ignoreAthical"`
@@ -697,11 +708,17 @@ type SyncMergeResult struct {
 func SyncSnapshot() SyncData {
 	mu.RLock()
 	defer mu.RUnlock()
+	hist := make([]HistItem, len(data.Hist))
+	copy(hist, data.Hist)
+	// WatchedEps 是切片，必须深拷贝；否则 worker 序列化时可能和历史写入并发
+	for i := range hist {
+		hist[i].WatchedEps = append([]int(nil), data.Hist[i].WatchedEps...)
+	}
 	out := SyncData{
 		App:        "yezhen",
 		Version:    1,
 		ExportedAt: time.Now().UnixMilli(),
-		History:    append([]HistItem(nil), data.Hist...),
+		History:    hist,
 		WdHistory:  append([]model.WdHistory(nil), data.WdHist...),
 		Favorites:  append([]FavItem(nil), data.Fav...),
 		FavGroups:  append([]FavGroup(nil), data.FavGroups...),
@@ -870,6 +887,79 @@ func MergeSync(d SyncData) SyncMergeResult {
 	mu.Unlock()
 	flush()
 	return res
+}
+
+// SyncConfig 是服务端持久化的自动同步配置与最近状态。
+type SyncConfig struct {
+	SourceID     string `json:"sourceId"`
+	Path         string `json:"path"`
+	AutoUpload   bool   `json:"autoUpload"`
+	MergeOnStart bool   `json:"mergeOnStart"`
+	IntervalMin  int    `json:"intervalMin"`
+	LastUpload   int64  `json:"lastUpload"`
+	LastMerge    int64  `json:"lastMerge"`
+	LastHash     string `json:"lastHash"`
+	LastError    string `json:"lastError"`
+}
+
+func GetSyncConfig() SyncConfig {
+	mu.RLock()
+	defer mu.RUnlock()
+	c := SyncConfig{
+		SourceID:     data.SyncSourceID,
+		Path:         data.SyncPath,
+		AutoUpload:   data.SyncAutoUpload,
+		MergeOnStart: data.SyncOnStart,
+		IntervalMin:  data.SyncInterval,
+		LastUpload:   data.SyncLastUpload,
+		LastMerge:    data.SyncLastMerge,
+		LastHash:     data.SyncLastHash,
+		LastError:    data.SyncLastError,
+	}
+	if c.Path == "" {
+		c.Path = "/yezhen-sync.json"
+	}
+	if c.IntervalMin <= 0 {
+		c.IntervalMin = 15
+	}
+	return c
+}
+
+func SetSyncConfig(c SyncConfig) {
+	if c.Path == "" {
+		c.Path = "/yezhen-sync.json"
+	}
+	if c.IntervalMin < 1 {
+		c.IntervalMin = 15
+	}
+	if c.IntervalMin > 1440 {
+		c.IntervalMin = 1440
+	}
+	mu.Lock()
+	changed := data.SyncSourceID != c.SourceID || data.SyncPath != c.Path
+	data.SyncSourceID = c.SourceID
+	data.SyncPath = c.Path
+	data.SyncAutoUpload = c.AutoUpload
+	data.SyncOnStart = c.MergeOnStart
+	data.SyncInterval = c.IntervalMin
+	if changed {
+		// 换源/换文件后必须重新完整同步一次
+		data.SyncLastHash = ""
+		data.SyncLastUpload = 0
+		data.SyncLastError = ""
+	}
+	mu.Unlock()
+	flush()
+}
+
+func SetSyncState(lastUpload, lastMerge int64, hash, errMsg string) {
+	mu.Lock()
+	data.SyncLastUpload = lastUpload
+	data.SyncLastMerge = lastMerge
+	data.SyncLastHash = hash
+	data.SyncLastError = errMsg
+	mu.Unlock()
+	flush()
 }
 
 func Favorites() []FavItem { mu.RLock(); defer mu.RUnlock(); return data.Fav }

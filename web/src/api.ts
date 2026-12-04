@@ -415,6 +415,8 @@ export const api = {
   clearWebdavHistory: () => post('/webdav/history/clear'),
 
   // 播放历史 / 收藏同步到用户自己的 WebDAV
+  syncConfig: () => get<SyncConfig>('/sync/config'),
+  saveSyncConfig: (cfg: Partial<SyncConfig>) => post<SyncConfig>('/sync/config', cfg),
   syncUpload: (sourceId: string, path: string) =>
     post<{ ok: boolean; path: string; history: number; favorites: number; groups: number }>(
       '/sync/upload', { sourceId, path }
@@ -485,6 +487,18 @@ export function proxied(rawUrl: string, auth?: string): string {
  * 解决 HTTPS 页面加载 http 海报被混合内容拦截、图床防盗链，以及 SW 离线缓存。
  * 图片请求会带同源 Cookie；旧式访问口令则通过 query 传递。
  */
+export interface SyncConfig {
+  sourceId: string
+  path: string
+  autoUpload: boolean
+  mergeOnStart: boolean
+  intervalMin: number
+  lastUpload: number
+  lastMerge: number
+  lastHash: string
+  lastError: string
+}
+
 export interface SearchStreamHandlers {
   onMeta?: (total: number) => void
   onSite?: (e: {

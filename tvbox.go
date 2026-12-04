@@ -258,6 +258,9 @@ func New(opts ...Option) (*Server, error) {
 		return nil, err
 	}
 
+	// 播放历史/收藏的 WebDAV 自动同步（启动合并 + 定时上传）
+	api.StartSyncWorker(s.stop, o.Logger)
+
 	return s, nil
 }
 
