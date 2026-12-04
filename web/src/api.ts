@@ -468,6 +468,110 @@ export function proxied(rawUrl: string, auth?: string): string {
  * 解决 HTTPS 页面加载 http 海报被混合内容拦截、图床防盗链，以及 SW 离线缓存。
  * 图片请求会带同源 Cookie；旧式访问口令则通过 query 传递。
  */
+export interface SearchStreamHandlers {
+  onMeta?: (total: number) => void
+  onSite?: (e: {
+    siteKey: string
+    siteName: string
+    items: Vod[]
+    done: number
+    total: number
+    alive: number
+  }) => void
+  onSupplement?: (items: Vod[]) => void
+  onDone?: (e: { sites: number; total: number; count: number }) => void
+}
+
+/**
+ * 流式搜索：后端按站源逐个返回 NDJSON，谁先返回就先展示谁。
+ * 用 fetch + ReadableStream 而不是 EventSource：需要携带会话 Cookie / 访问口令头。
+ */
+export async function searchStream(
+  kw: string,
+  handlers: SearchStreamHandlers,
+  signal?: AbortSignal
+): Promise<void> {
+  const res = await fetch(`${BASE}/search/stream?kw=${encodeURIComponent(kw)}`, {
+    credentials: 'same-origin',
+    signal,
+    headers: { ...authHeaders(), Accept: 'application/x-ndjson' }
+  })
+  if (!res.ok) {
+    if (res.status === 401) unauthorizedHandler?.()
+    let msg = `搜索失败 (${res.status})`
+    let code = ''
+    try {
+      const ct = res.headers.get('Content-Type') || ''
+      if (ct.includes('application/json')) {
+        const j = await res.json()
+        if (j?.error) msg = j.error
+        if (j?.code) code = j.code
+      }
+    } catch {
+      /* ignore */
+    }
+    if (!code) code = res.status >= 500 ? 'ERR_UPSTREAM' : 'ERR_BAD_REQUEST'
+    throw new ApiError(msg, code, res.status, ERROR_HINTS[code] || '')
+  }
+  if (!res.body) {
+    // 老电视浏览器不支持 ReadableStream 时退回一次性搜索，功能不降级。
+    const r = await api.search(kw, signal)
+    handlers.onMeta?.(r.total)
+    handlers.onSite?.({
+      siteKey: '', siteName: '', items: r.list,
+      done: r.total, total: r.total, alive: r.sites
+    })
+    handlers.onDone?.({ sites: r.sites, total: r.total, count: r.list.length })
+    return
+  }
+  const reader = res.body.getReader()
+  const decoder = new TextDecoder()
+  let buffer = ''
+  const handleLine = (line: string) => {
+    const text = line.trim()
+    if (!text) return
+    let ev: any
+    try {
+      ev = JSON.parse(text)
+    } catch {
+      return // 忽略坏行，不影响已经展示的结果
+    }
+    if (ev.type === 'meta') {
+      handlers.onMeta?.(Number(ev.total) || 0)
+    } else if (ev.type === 'site') {
+      handlers.onSite?.({
+        siteKey: String(ev.siteKey || ''),
+        siteName: String(ev.siteName || ''),
+        items: Array.isArray(ev.items) ? ev.items : [],
+        done: Number(ev.done) || 0,
+        total: Number(ev.total) || 0,
+        alive: Number(ev.alive) || 0
+      })
+    } else if (ev.type === 'supplement') {
+      handlers.onSupplement?.(Array.isArray(ev.items) ? ev.items : [])
+    } else if (ev.type === 'done') {
+      handlers.onDone?.({
+        sites: Number(ev.sites) || 0,
+        total: Number(ev.total) || 0,
+        count: Number(ev.count) || 0
+      })
+    }
+  }
+  while (true) {
+    const { done, value } = await reader.read()
+    if (done) break
+    buffer += decoder.decode(value, { stream: true })
+    let idx = buffer.indexOf('\n')
+    while (idx >= 0) {
+      handleLine(buffer.slice(0, idx))
+      buffer = buffer.slice(idx + 1)
+      idx = buffer.indexOf('\n')
+    }
+  }
+  buffer += decoder.decode()
+  if (buffer.trim()) handleLine(buffer)
+}
+
 export function imgUrl(rawUrl: string): string {
   if (!rawUrl) return ''
   if (/^(data:|blob:)/i.test(rawUrl)) return rawUrl

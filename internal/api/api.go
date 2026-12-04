@@ -107,6 +107,7 @@ func Handler() *http.ServeMux {
 	mux.HandleFunc("/api/vod", hVod)
 	mux.HandleFunc("/api/vod/detail", hVodDetail)
 	mux.HandleFunc("/api/search", hSearch)
+	mux.HandleFunc("/api/search/stream", hSearchStream)
 	mux.HandleFunc("/api/suggest", hSuggest)
 	mux.HandleFunc("/api/resolve", hResolve)
 	mux.HandleFunc("/api/pinyin/abbr", hPinyinAbbr)
@@ -843,16 +844,7 @@ func hSearch(w http.ResponseWriter, r *http.Request) {
 		ok(w, map[string]any{"list": []model.Vod{}, "sites": 0})
 		return
 	}
-	sites := store.ActiveSites()
-	var searchable []model.Site
-	for _, s := range sites {
-		if s.Searchable {
-			searchable = append(searchable, s)
-		}
-	}
-	if len(searchable) > 18 {
-		searchable = searchable[:18]
-	}
+	searchable := searchableSites()
 	type result struct {
 		site model.Site
 		vods []model.Vod
@@ -899,6 +891,131 @@ func hSearch(w http.ResponseWriter, r *http.Request) {
 	// 搜索命中屏蔽词时同样不展示（含拼音联想补进来的 feed 条目）
 	list = cms.FilterVods(list, store.IgnoreWords())
 	ok(w, map[string]any{"list": list, "sites": alive, "total": len(searchable)})
+}
+
+// searchableSites 取出当前启用且支持搜索的站源，最多 18 个。
+func searchableSites() []model.Site {
+	sites := store.ActiveSites()
+	out := make([]model.Site, 0, len(sites))
+	for _, s := range sites {
+		if s.Searchable {
+			out = append(out, s)
+		}
+	}
+	if len(out) > 18 {
+		out = out[:18]
+	}
+	return out
+}
+
+// hSearchStream 流式搜索：按站源逐个返回 NDJSON 事件，前端不必等全部站源。
+//
+// 事件：
+//
+//	{"type":"meta","total":18}
+//	{"type":"site","siteKey":"...","siteName":"...","items":[...],"done":1,"total":18,"alive":1}
+//	{"type":"supplement","items":[...]}   // 拼音首字母从 feed 补充
+//	{"type":"done","sites":12,"total":18,"count":130}
+func hSearchStream(w http.ResponseWriter, r *http.Request) {
+	flusher, okFlush := w.(http.Flusher)
+	if !okFlush {
+		// 理论上 net/http 都支持；不支持时退回一次性搜索
+		hSearch(w, r)
+		return
+	}
+	kw := strings.TrimSpace(q(r, "kw"))
+	w.Header().Set("Content-Type", "application/x-ndjson; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Accel-Buffering", "no")
+	w.WriteHeader(http.StatusOK)
+	enc := json.NewEncoder(w)
+	send := func(v any) bool {
+		if err := enc.Encode(v); err != nil {
+			return false
+		}
+		flusher.Flush()
+		return true
+	}
+	searchable := searchableSites()
+	if !send(map[string]any{"type": "meta", "total": len(searchable)}) {
+		return
+	}
+	if kw == "" {
+		_ = send(map[string]any{"type": "done", "sites": 0, "total": 0, "count": 0})
+		return
+	}
+
+	type result struct {
+		site model.Site
+		vods []model.Vod
+	}
+	ch := make(chan result, len(searchable))
+	sem := make(chan struct{}, 6)
+	ctx := r.Context()
+	for _, s := range searchable {
+		sem <- struct{}{}
+		go func(s model.Site) {
+			defer func() { <-sem }()
+			vods := cms.New(s).SearchCtx(ctx, kw)
+			select {
+			case ch <- result{site: s, vods: vods}:
+			case <-ctx.Done():
+			}
+		}(s)
+	}
+
+	seen := map[string]bool{}
+	alive := 0
+	done := 0
+	listCount := 0
+	for range searchable {
+		var res result
+		select {
+		case <-ctx.Done():
+			return
+		case res = <-ch:
+		}
+		done++
+		items := cms.FilterVods(res.vods, store.IgnoreWords())
+		var fresh []model.Vod
+		for _, v := range items {
+			key := v.Name + "|" + v.SiteKey
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+			fresh = append(fresh, v)
+		}
+		if len(fresh) > 0 {
+			alive++
+			listCount += len(fresh)
+		}
+		if !send(map[string]any{
+			"type": "site", "siteKey": res.site.Key, "siteName": res.site.Name,
+			"items": fresh, "done": done, "total": len(searchable), "alive": alive,
+		}) {
+			return
+		}
+	}
+
+	// 拼音首字母搜索：站源按中文搜往往返回空，用 feed 做本地补充。
+	var supplement []model.Vod
+	if isAsciiLetters(kw) {
+		for _, v := range cms.FilterVods(store.Feed(), store.IgnoreWords()) {
+			key := v.Name + "|" + v.SiteKey
+			if !seen[key] && pinyin.MatchAbbr(v.Name, kw) {
+				seen[key] = true
+				supplement = append(supplement, v)
+			}
+		}
+	}
+	if len(supplement) > 0 {
+		listCount += len(supplement)
+		if !send(map[string]any{"type": "supplement", "items": supplement}) {
+			return
+		}
+	}
+	_ = send(map[string]any{"type": "done", "sites": alive, "total": len(searchable), "count": listCount})
 }
 
 // isAsciiLetters 判断是否为纯 ASCII 字母（可能是拼音首字母缩写）。

@@ -210,7 +210,7 @@ check(manifest.icons.some((i) => i.sizes === '192x192' && i.purpose === 'any'), 
 check(manifest.icons.some((i) => i.sizes === '512x512' && i.purpose === 'any'), 'manifest 保留 512 any')
 
 const sw = read('public/sw.js')
-check(/const VERSION = 'yzz-v2'/.test(sw), 'Service Worker 版本号已升（否则老用户一直看到旧图标）')
+check(/(?:yzz-v[3-9]|yzz-v\d{2,})/.test(sw), 'Service Worker 版本号已升（否则老用户一直看到旧图标）')
 check(sw.includes("'/icons/icon-maskable-512.png'"), 'maskable 512 已进预缓存')
 
 const indexHtml = read('index.html')

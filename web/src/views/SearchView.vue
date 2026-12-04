@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import { ref, computed, onMounted, watch } from 'vue'
+import { ref, computed, onMounted, onUnmounted, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { api, humanizeApiError, imgUrl } from '@/api'
+import { api, humanizeApiError, imgUrl, searchStream } from '@/api'
 import { useAppStore } from '@/stores/app'
 import type { Vod } from '@/types'
 import TopBar from '@/components/TopBar.vue'
@@ -30,6 +30,7 @@ const sourceOpen = ref(false)
 const sourcePick = ref<{ name: string; items: Vod[] } | null>(null)
 // 最近一次真正发起搜索的词，避免 route.query 变化时重复搜同一个词
 let lastSearched = ''
+let seenKeys = new Set<string>()
 
 onMounted(async () => {
   keywords.value = await api.keywords()
@@ -141,6 +142,19 @@ function rankResults(list: Vod[], word: string): Vod[] {
     .map(x => x.v)
 }
 
+/** 流式结果按站源到达，依次合并；同一部片/同一个条目只保留一次。 */
+function appendStreamResults(items: Vod[], word: string) {
+  const ranked = rankResults(items, word)
+  const added: Vod[] = []
+  for (const v of ranked) {
+    const key = `${v.siteKey || ''}|${v.id || v.name}`
+    if (seenKeys.has(key)) continue
+    seenKeys.add(key)
+    added.push(v)
+  }
+  if (added.length) results.value.push(...added)
+}
+
 async function doSearch(k?: string) {
   const word = (k ?? kw.value).trim()
   if (!word) {
@@ -156,6 +170,7 @@ async function doSearch(k?: string) {
   }
   sugg.value = []
   results.value = []
+  seenKeys = new Set<string>()
   siteInfo.value = ''
   searchError.value = ''
   searching.value = true
@@ -165,14 +180,35 @@ async function doSearch(k?: string) {
   const ctrl = new AbortController()
   searchAbort = ctrl
   try {
-    const r = await api.search(word, ctrl.signal)
-    // 相关性排序：最相关的排前面
-    results.value = rankResults(r.list, word)
-    siteInfo.value = `${r.sites}/${r.total} 个站源有响应`
-    keywords.value = await api.pushKeyword(word)
+    // 流式搜索：哪个站源先返回就先展示，不再等全部 18 个站源。
+    await searchStream(word, {
+      onMeta: (total) => {
+        if (searchAbort !== ctrl) return
+        siteInfo.value = total > 0 ? `正在搜索 0/${total} 个站源…` : '没有可用的搜索源'
+      },
+      onSite: (e) => {
+        if (searchAbort !== ctrl) return
+        appendStreamResults(e.items, word)
+        siteInfo.value = `已完成 ${e.done}/${e.total} 个站源 · ${results.value.length} 条`
+      },
+      onSupplement: (items) => {
+        if (searchAbort !== ctrl) return
+        appendStreamResults(items, word)
+      },
+      onDone: (d) => {
+        if (searchAbort !== ctrl) return
+        siteInfo.value = `${d.sites}/${d.total} 个站源有响应 · ${results.value.length} 条`
+      }
+    }, ctrl.signal)
+    if (searchAbort === ctrl) {
+      // 搜索历史失败不影响结果展示
+      api.pushKeyword(word).then((k) => { keywords.value = k }).catch(() => {})
+    }
   } catch (e: any) {
     if (e?.name === 'AbortError') return
-    searchError.value = humanizeApiError(e)
+    const msg = humanizeApiError(e)
+    if (!results.value.length) searchError.value = msg
+    else app.showTip('部分站源搜索失败：' + msg)
   } finally {
     if (searchAbort === ctrl) {
       searchAbort = null
@@ -180,6 +216,11 @@ async function doSearch(k?: string) {
     }
   }
 }
+
+onUnmounted(() => {
+  if (searchAbort) searchAbort.abort()
+  if (suggAbort) suggAbort.abort()
+})
 
 function clearKw() {
   kw.value = ''
@@ -306,16 +347,19 @@ function onInput() {
           <span class="chip" :class="{ active: viewMode === 'site' }" @click="viewMode = 'site'">按站源</span>
         </span>
       </div>
-      <!-- 加载中：骨架屏（真实结果是海报网格，别再用横向列表骨架） -->
-      <SkeletonList v-if="searching" type="card" :count="12" />
+      <!-- 还没有任何站源返回时才显示骨架；有结果就边收边展示 -->
+      <SkeletonList v-if="searching && !results.length" type="card" :count="12" />
       <ErrorState
-        v-else-if="searchError"
+        v-else-if="searchError && !results.length"
         title="搜索失败"
         :message="searchError"
         @retry="doSearch()"
       />
-      <!-- 搜索结果 -->
+      <!-- 搜索结果（流式返回，可能还在继续补） -->
       <div v-else-if="results.length">
+        <p v-if="searchError" class="search-partial">
+          部分站源未完成：{{ searchError }}（已展示已返回的结果）
+        </p>
         <div v-if="viewMode === 'title'" class="agg-grid">
           <div
             v-for="g in titleGroups"
@@ -346,7 +390,7 @@ function onInput() {
           </div>
         </div>
       </div>
-      <div v-else class="empty">
+      <div v-else-if="!searching" class="empty">
         没有搜到结果，可以换个关键词，或到「设置 → 站源」检查源是否可用。
       </div>
 
@@ -577,6 +621,15 @@ function onInput() {
   text-align: center;
   padding: 60px 24px;
   color: var(--dim);
+}
+.search-partial {
+  margin: 0 24px 12px;
+  padding: 8px 12px;
+  border: 1px solid var(--warn);
+  border-radius: var(--radius);
+  color: var(--warn);
+  font-size: 13px;
+  line-height: 1.5;
 }
 .empty-guide {
   text-align: center;

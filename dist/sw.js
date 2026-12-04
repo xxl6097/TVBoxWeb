@@ -11,7 +11,7 @@
 
 // 换应用图标时务必一起改版本号：/icons/* 走 Cache-First，
 // 只换文件不改 VERSION 的话，老用户会一直看到缓存的旧图标。
-const VERSION = 'yzz-v2'
+const VERSION = 'yzz-v3'
 
 const CACHE_SHELL = `${VERSION}-shell`
 const CACHE_STATIC = `${VERSION}-static`
@@ -76,8 +76,8 @@ self.addEventListener('fetch', (event) => {
   // WebSocket 升级请求不拦截
   if (request.headers.get('upgrade') === 'websocket') return
 
-  // 视频代理流：不缓存（流媒体，实时性优先）
-  if (url.pathname.startsWith('/api/proxy')) return
+  // 视频代理 / 转封装 / 流式搜索：不缓存（实时性优先）
+  if (url.pathname.startsWith('/api/proxy') || url.pathname.startsWith('/api/remux') || url.pathname.startsWith('/api/search/stream')) return
 
   // API GET 请求：Stale-While-Revalidate（离线兜底）
   if (url.pathname.startsWith('/api/')) {
