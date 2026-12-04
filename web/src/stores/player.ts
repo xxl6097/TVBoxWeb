@@ -16,6 +16,9 @@ interface PlaylistState {
   wdVod: string
   wdDir: string
   wdSeries: boolean
+  /** 网盘同目录字幕：进入播放页后由 PlayerView 消费一次 */
+  subText: string
+  subLabel: string
 }
 
 export const usePlayerStore = defineStore('player', {
@@ -31,7 +34,9 @@ export const usePlayerStore = defineStore('player', {
     wdSrcName: '',
     wdVod: '',
     wdDir: '',
-    wdSeries: false
+    wdSeries: false,
+    subText: '',
+    subLabel: ''
   }),
   getters: {
     count: (s) => s.eps.length,
@@ -46,6 +51,9 @@ export const usePlayerStore = defineStore('player', {
       this.vodTitle = vodTitle
       this.isLive = isLive
       this.directMode = directMode
+      // 每次新播放列表都清掉上一次的预加载字幕
+      this.subText = ''
+      this.subLabel = ''
     },
     step(delta: number): Episode | null {
       const t = this.idx + delta
@@ -53,12 +61,24 @@ export const usePlayerStore = defineStore('player', {
       this.idx = t
       return this.eps[t]
     },
+    setPreloadSub(text: string, label: string) {
+      this.subText = text || ''
+      this.subLabel = label || ''
+    },
+    takePreloadSub(): { text: string; label: string } {
+      const out = { text: this.subText, label: this.subLabel }
+      this.subText = ''
+      this.subLabel = ''
+      return out
+    },
     clear() {
       this.eps = []
       this.idx = 0
       this.vodTitle = ''
       this.isLive = false
       this.directMode = false
+      this.subText = ''
+      this.subLabel = ''
     }
   }
 })

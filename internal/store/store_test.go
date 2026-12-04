@@ -145,6 +145,46 @@ func TestSnapshotRestoreReset(t *testing.T) {
 	}
 }
 
+func TestSnapshotRedacted(t *testing.T) {
+	initTemp(t)
+	SaveWebdavSource(model.WebdavSource{
+		ID: "wd1", Name: "NAS", URL: "https://dav.example.com",
+		User: "u", Pass: "super-secret", Root: "/",
+	})
+	full, err := Snapshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(full), "super-secret") {
+		t.Fatal("完整备份应包含网盘密码")
+	}
+	redacted, err := SnapshotRedacted()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(redacted), "super-secret") {
+		t.Fatal("脱敏备份不能包含网盘密码")
+	}
+	if !strings.Contains(string(redacted), "******") {
+		t.Fatal("脱敏备份应保留密码掩码占位")
+	}
+	// 脱敏只影响导出副本，内存中的数据不能被改掉
+	if src := WebdavSource("wd1"); src == nil || src.Pass != "super-secret" {
+		t.Fatal("导出脱敏不应修改原数据")
+	}
+	// 恢复脱敏备份时，掩码应转成空密码，等待用户重新填写
+	if err := Restore(redacted); err != nil {
+		t.Fatal(err)
+	}
+	src := WebdavSource("wd1")
+	if src == nil {
+		t.Fatal("恢复脱敏备份后网盘源丢失")
+	}
+	if src.Pass != "" {
+		t.Fatalf("恢复脱敏备份后密码应为空，实际 %q", src.Pass)
+	}
+}
+
 func TestConcurrentFlushDoesNotCorrupt(t *testing.T) {
 	dir := t.TempDir()
 	p := filepath.Join(dir, "store.json")

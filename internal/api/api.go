@@ -347,7 +347,15 @@ func hBackup(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusMethodNotAllowed, "只支持 GET")
 		return
 	}
-	b, err := store.Snapshot()
+	var (
+		b   []byte
+		err error
+	)
+	if q(r, "redact") == "1" {
+		b, err = store.SnapshotRedacted()
+	} else {
+		b, err = store.Snapshot()
+	}
 	if err != nil {
 		fail(w, 500, "导出备份失败："+err.Error())
 		return

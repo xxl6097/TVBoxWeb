@@ -465,6 +465,12 @@ onMounted(async () => {
   // 应用音量偏好（持久化，0=未设置用 1.0）
   volume.value = Math.min(1, Math.max(0, prefs.volumePref || 1))
   syncEpLabel()
+  // 网盘播放前，WebdavView 会把同目录字幕文本放进 store；这里消费一次。
+  const preSub = player.takePreloadSub()
+  if (preSub.text) {
+    setExternalSub(preSub.text, preSub.label || '同目录字幕')
+    app.showTip('已自动加载同目录字幕')
+  }
   await safeResolve()
   initPlayer()
   if (videoEl.value) videoEl.value.volume = volume.value

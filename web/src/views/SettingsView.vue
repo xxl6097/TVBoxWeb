@@ -52,17 +52,17 @@ async function saveAuthToken() {
 // ===== 整站备份 / 恢复 / 出厂重置 =====
 const confirmReset = ref(false)
 
-async function exportBackup() {
+async function exportBackup(redact = false) {
   try {
-    const data = await api.backup()
+    const data = await api.backup(redact)
     const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' })
     const url = URL.createObjectURL(blob)
     const a = document.createElement('a')
     a.href = url
-    a.download = `yezhen-backup-${new Date().toISOString().slice(0, 10)}.json`
+    a.download = `yezhen-backup-${new Date().toISOString().slice(0, 10)}${redact ? '-redacted' : ''}.json`
     a.click()
     window.setTimeout(() => URL.revokeObjectURL(url), 1000)
-    app.showTip('备份已导出')
+    app.showTip(redact ? '脱敏备份已导出（不含网盘密码）' : '备份已导出')
   } catch (e) {
     app.showTip('导出失败：' + humanizeApiError(e))
   }
@@ -753,9 +753,15 @@ async function clearHistory() {
               </span>
             </div>
             <div class="sdiv"></div>
-            <div class="srow srow-clickable" @click="exportBackup">
+            <div class="srow srow-clickable" @click="exportBackup()">
               <span class="srow-title">导出备份</span>
-              <span class="srow-val">配置 / 收藏 / 历史 / 偏好</span>
+              <span class="srow-val">含网盘密码，仅自己保存</span>
+              <span class="arrow">›</span>
+            </div>
+            <div class="sdiv"></div>
+            <div class="srow srow-clickable" @click="exportBackup(true)">
+              <span class="srow-title">导出脱敏备份</span>
+              <span class="srow-val">不含网盘密码，可分享 / 排查问题</span>
               <span class="arrow">›</span>
             </div>
             <div class="sdiv"></div>

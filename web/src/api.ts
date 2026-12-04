@@ -419,7 +419,7 @@ export const api = {
   privacy: () => get<{ agreed: boolean; guideDone: boolean }>('/privacy'),
   setPrivacy: (agree?: boolean, guide?: boolean) => post('/privacy', { agree, guide }),
 
-  backup: () => get<Record<string, unknown>>('/backup'),
+  backup: (redact = false) => get<Record<string, unknown>>(redact ? '/backup?redact=1' : '/backup'),
   restore: (data: unknown) => post('/restore', data),
   reset: () => post('/reset'),
 
