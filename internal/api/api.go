@@ -42,6 +42,9 @@ var (
 // upgrader 升级器实例（如果启用）
 var upgrader upgrade.Upgrader
 
+// restarter 重启器实例（如果启用）
+var restarter upgrade.Restarter
+
 // 升级相关类型别名
 type (
 	UpgradeProgress = upgrade.UpgradeProgress
@@ -84,6 +87,11 @@ func SetUpgrader(u upgrade.Upgrader) {
 	upgrader = u
 }
 
+// SetRestarter 设置重启器（由 main 包调用）
+func SetRestarter(r upgrade.Restarter) {
+	restarter = r
+}
+
 // Handler 返回根路由。
 func Handler() *http.ServeMux {
 	mux := http.NewServeMux()
@@ -97,6 +105,7 @@ func Handler() *http.ServeMux {
 	mux.HandleFunc("/api/version", hVersion)
 	mux.HandleFunc("/api/upgrade/check", hUpgradeCheck)
 	mux.HandleFunc("/api/upgrade/run", hUpgradeRun)
+	mux.HandleFunc("/api/restart", hRestart)
 	mux.HandleFunc("/api/sites", hSites)
 	mux.HandleFunc("/api/sites/enabled", hSitesEnabled)
 	mux.HandleFunc("/api/sites/speed", hSitesSpeed)
@@ -482,6 +491,8 @@ func hStatus(w http.ResponseWriter, r *http.Request) {
 		"liveUrl":       store.LiveURL(),
 		"privacyAgreed": store.PrivacyAgreed(),
 		"guideDone":     store.GuideDone(),
+		// 注入了 Restarter 才在前端显示「重启服务」按钮
+		"canRestart": restarter != nil,
 		// ffmpeg 可用时，前端才把 MKV 之类的容器交给 /api/remux 转封装
 		"remux":       ffmpegReason == "",
 		"remuxReason": ffmpegReason,
@@ -600,6 +611,30 @@ func hUpgradeRun(w http.ResponseWriter, r *http.Request) {
 		"version": rel.Version,
 		"message": "升级完成，重启服务后生效",
 	})
+}
+
+// hRestart 执行一次服务重启。
+//
+//	POST /api/restart
+//
+// 「怎么重启」不在这里，而是由调用方通过 tvbox.WithRestarter 注入。
+// 原地重执行、发信号交给 supervisor、通知编排器重启容器都可以。
+// 重启会中断播放、下载与同步，属于高影响操作，前端需二次确认。
+func hRestart(w http.ResponseWriter, r *http.Request) {
+	if restarter == nil {
+		fail(w, http.StatusNotFound, "本服务未启用重启")
+		return
+	}
+	if r.Method != http.MethodPost {
+		w.Header().Set("Allow", http.MethodPost)
+		fail(w, http.StatusMethodNotAllowed, "只支持 POST")
+		return
+	}
+	if err := restarter.Restart(r.Context()); err != nil {
+		fail(w, http.StatusInternalServerError, "重启失败: "+err.Error())
+		return
+	}
+	ok(w, map[string]any{"ok": true, "message": "重启请求已受理"})
 }
 
 func hSites(w http.ResponseWriter, r *http.Request) {

@@ -70,6 +70,10 @@ type Options struct {
 	// Upgrader 在线升级实现。未设置时升级接口返回「未启用」。
 	Upgrader upgrade.Upgrader
 
+	// Restarter 重启服务实现。未设置时 /api/restart 返回「未启用」，
+	// 前端也不显示「重启服务」按钮。与 Upgrader 相互独立。
+	Restarter upgrade.Restarter
+
 	// Version 当前版本号，用于升级检测对比。默认 AppVersion。
 	Version string
 
@@ -123,6 +127,8 @@ type (
 	UpgradeProgress = upgrade.UpgradeProgress
 	UpgradeStage    = upgrade.UpgradeStage
 	Upgrader        = upgrade.Upgrader
+	Restarter       = upgrade.Restarter
+	RestarterFunc   = upgrade.RestarterFunc
 )
 
 // 升级阶段常量
@@ -137,6 +143,14 @@ const (
 // WithUpgrader 注入在线升级实现（复刻 gofs.WithUpgrader）。
 func WithUpgrader(u Upgrader) Option {
 	return func(o *Options) { o.Upgrader = u }
+}
+
+// WithRestarter 注入「重启服务」的实现。
+//
+// 不注入（默认）＝ 这个部署不提供重启：界面不显示「重启服务」按钮，
+// /api/restart 返回「未启用」。与 WithUpgrader 相互独立。
+func WithRestarter(r Restarter) Option {
+	return func(o *Options) { o.Restarter = r }
 }
 
 // WithVersion 设置当前版本号（升级检测时与远端比较）。
@@ -236,8 +250,9 @@ func New(opts ...Option) (*Server, error) {
 	// 新版本能正常启动才清理上一版 .backup，否则可用它手工回滚
 	upgrade.ConfirmStartup()
 
-	// 注入升级实现与版本号
+	// 注入升级/重启实现与版本号
 	api.SetUpgrader(o.Upgrader)
+	api.SetRestarter(o.Restarter)
 	if o.Version != "" {
 		api.AppVersion = o.Version
 	}

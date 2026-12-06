@@ -1225,7 +1225,7 @@ async function clearHistory() {
 
           <!-- 升级检测 -->
           <div class="section-label" style="margin-top: 20px">系统更新</div>
-          <UpgradePanel />
+          <UpgradePanel :can-restart="!!app.status?.canRestart" />
         </template>
 
       </div>

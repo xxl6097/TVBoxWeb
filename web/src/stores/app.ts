@@ -15,6 +15,8 @@ interface Status {
   guideDone: boolean
   /** 订阅根部 ignoreAthical：命中的分类 / 类型名已被隐藏 */
   ignoreAthical: string[]
+  /** 服务端注入了 Restarter 时，设置页显示「重启服务」按钮 */
+  canRestart: boolean
   /** 服务端有 ffmpeg 时才能把 MKV 等容器转封装播放 */
   remux: boolean
   /** 不具备转封装能力时的原因说明（用于提示用户） */

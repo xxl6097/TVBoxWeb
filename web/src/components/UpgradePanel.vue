@@ -17,21 +17,40 @@
       </div>
     </div>
 
-    <!-- 检查按钮 -->
+    <!-- 操作按钮 -->
     <div class="up-actions">
       <button
         class="up-btn up-btn-check"
         :class="{ spinning: checking }"
-        :disabled="checking || upgrading"
+        :disabled="checking || upgrading || restarting"
         @click="checkUpdate"
       >
         <span class="up-btn-icon">↻</span>
         <span>{{ checking ? '检查中…' : '检查更新' }}</span>
       </button>
+      <button
+        v-if="canRestart"
+        class="up-btn up-btn-restart"
+        :class="{ 'up-btn-confirm': confirmingRestart }"
+        :disabled="restarting || checking || upgrading"
+        @click="confirmRestart"
+      >
+        <span class="up-btn-icon">⏻</span>
+        <span>{{ restarting ? '重启中…' : confirmingRestart ? '⚠ 再次点击确认重启' : '重启服务' }}</span>
+      </button>
+    </div>
+    <p v-if="confirmingRestart && !restarting" class="up-confirm-tip">
+      重启会中断正在进行的播放、下载与同步，通常需要数秒。
+    </p>
+
+    <!-- 重启中 -->
+    <div v-if="restarting" class="up-row up-row-ok">
+      <span class="up-row-icon">↻</span>
+      <span>正在重启服务，等待服务恢复…</span>
     </div>
 
     <!-- 错误 -->
-    <div v-if="error" class="up-row up-row-error">
+    <div v-else-if="error" class="up-row up-row-error">
       <span class="up-row-icon">⚠</span>
       <span>{{ error }}</span>
     </div>
@@ -99,6 +118,8 @@
 <script setup lang="ts">
 import { ref, computed, onMounted, onUnmounted } from 'vue'
 
+withDefaults(defineProps<{ canRestart?: boolean }>(), { canRestart: false })
+
 const currentVersion = ref('…')
 const buildTime = ref('…')
 const osArch = ref('…')
@@ -117,6 +138,11 @@ const confirming = ref(false)
 let confirmTimer = 0
 const upgraded = ref(false)
 const doneMessage = ref('')
+
+// 重启服务：与升级相互独立，服务端注入 Restarter 时才显示按钮
+const restarting = ref(false)
+const confirmingRestart = ref(false)
+let restartConfirmTimer = 0
 const stageText = ref('')
 const stageName = ref('')
 const progressMsg = ref('')
@@ -130,6 +156,7 @@ onMounted(loadVersion)
 onUnmounted(() => {
   if (reloadTimer) clearTimeout(reloadTimer)
   if (confirmTimer) clearTimeout(confirmTimer)
+  if (restartConfirmTimer) clearTimeout(restartConfirmTimer)
 })
 
 async function loadVersion() {
@@ -217,6 +244,61 @@ async function runUpgrade() {
     error.value = err.message || '升级失败'
     upgrading.value = false
   }
+}
+
+// 重启服务：第一次点击进入确认态，第二次才真正执行。
+function confirmRestart() {
+  if (restarting.value) return
+  if (!confirmingRestart.value) {
+    confirmingRestart.value = true
+    clearTimeout(restartConfirmTimer)
+    restartConfirmTimer = window.setTimeout(() => { confirmingRestart.value = false }, 6000)
+    return
+  }
+  clearTimeout(restartConfirmTimer)
+  confirmingRestart.value = false
+  runRestart()
+}
+
+async function runRestart() {
+  restarting.value = true
+  error.value = ''
+  try {
+    const res = await fetch('/api/restart', { method: 'POST' })
+    if (!res.ok) {
+      const j = await res.json().catch(() => ({ error: '重启请求失败 (' + res.status + ')' }))
+      throw new Error(j.error || '重启请求失败')
+    }
+  } catch (err: any) {
+    // 原地重执行会在写出响应前替换进程，连接中断属于正常现象。
+    if (!(err instanceof TypeError)) {
+      restarting.value = false
+      error.value = err.message || '重启失败'
+      return
+    }
+  }
+  await waitForRestart()
+}
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
+
+async function waitForRestart() {
+  // 先给进程留出退出/拉起的时间，避免健康检查打到旧进程后立刻刷新
+  await sleep(1800)
+  for (let i = 0; i < 60; i++) {
+    try {
+      const res = await fetch('/api/health', { cache: 'no-store' })
+      if (res.ok) {
+        window.location.reload()
+        return
+      }
+    } catch {
+      /* 服务还没恢复，继续等 */
+    }
+    await sleep(1000)
+  }
+  restarting.value = false
+  error.value = '服务重启超时，请手动刷新页面'
 }
 
 function handleSSE(raw: string) {  let event = 'message'
@@ -387,6 +469,17 @@ function formatMarkdown(text: string): string {
 .up-btn-check:hover:not(:disabled) {
   background: var(--white-30);
   border-color: var(--sub);
+}
+
+/* 次要（重启服务） */
+.up-btn-restart {
+  background: var(--card);
+  border-color: var(--border);
+  color: var(--txt);
+}
+.up-btn-restart:hover:not(:disabled) {
+  background: var(--card-hi);
+  border-color: var(--selected);
 }
 
 /* 主要（立即升级） */
