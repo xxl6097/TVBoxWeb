@@ -136,6 +136,10 @@ var (
 	parseList []model.ParseRule
 	rawSites  int
 
+	// defaultIgnoreWords 库级默认屏蔽词（WithIgnoreWords 注入），
+	// 与订阅根部的 IgnoreAthical 取并集后生效。由 mu 保护。
+	defaultIgnoreWords model.IgnoreWords
+
 	// 历史记录索引：把「线性扫描找同一条记录」降成 O(1)。
 	// 键为 siteKey|vodId（点播）与 srcId|vodName（网盘），值为切片下标。
 	// 索引与 data.Hist / data.WdHist 必须始终一致，任何结构性改动
@@ -396,15 +400,37 @@ func cleanIgnoreWords(words []string) model.IgnoreWords {
 	return out
 }
 
-// IgnoreWords 当前订阅根部要屏蔽的分类关键字。返回副本，调用方随便改。
+// SetDefaultIgnoreWords 设置库级默认屏蔽词。内容没变就不更新。
+func SetDefaultIgnoreWords(words []string) {
+	next := cleanIgnoreWords(words)
+	mu.Lock()
+	if slices.Equal(defaultIgnoreWords, next) {
+		mu.Unlock()
+		return
+	}
+	defaultIgnoreWords = next
+	mu.Unlock()
+}
+
+// IgnoreWords 返回最终生效的屏蔽词表：库级默认词 + 订阅 ignoreAthical 的并集。
+// 默认词在前、订阅词在后，重复项只保留第一次出现的；返回副本，调用方随便改。
 func IgnoreWords() []string {
 	mu.RLock()
 	defer mu.RUnlock()
-	if len(data.IgnoreAthical) == 0 {
+	if len(defaultIgnoreWords) == 0 && len(data.IgnoreAthical) == 0 {
 		return nil
 	}
-	out := make([]string, len(data.IgnoreAthical))
-	copy(out, data.IgnoreAthical)
+	out := make([]string, 0, len(defaultIgnoreWords)+len(data.IgnoreAthical))
+	seen := make(map[string]bool, cap(out))
+	for _, list := range [][]string{defaultIgnoreWords, data.IgnoreAthical} {
+		for _, w := range list {
+			if w == "" || seen[w] {
+				continue
+			}
+			seen[w] = true
+			out = append(out, w)
+		}
+	}
 	return out
 }
 

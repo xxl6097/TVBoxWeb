@@ -98,6 +98,10 @@ type Options struct {
 
 	// AllowedHosts 上游域名白名单，空表示不限制（仍做私网校验）。
 	AllowedHosts []string
+
+	// IgnoreWords 库级默认屏蔽词：分类名 / 类型名包含任意词即隐藏。
+	// 与订阅根部的 ignoreAthical 合并生效（默认词在前，自动去重）。
+	IgnoreWords []string
 }
 
 // Option 函数式配置项。
@@ -180,6 +184,12 @@ func WithAllowedHosts(hosts ...string) Option {
 	return func(o *Options) { o.AllowedHosts = hosts }
 }
 
+// WithIgnoreWords 设置库级默认屏蔽词（分类名 / 类型名关键字）。
+// 订阅根部的 ignoreAthical 会在此基础上追加，二者取并集后统一过滤。
+func WithIgnoreWords(words ...string) Option {
+	return func(o *Options) { o.IgnoreWords = words }
+}
+
 // Version 返回当前版本号（可通过 ldflags -X 注入 internal/api.AppVersion）。
 func Version() string {
 	return api.AppVersion
@@ -237,6 +247,9 @@ func New(opts ...Option) (*Server, error) {
 	if err := store.Init(dataFile); err != nil {
 		return nil, fmt.Errorf("tvbox: 加载数据失败: %w", err)
 	}
+	// 库级默认屏蔽词必须先于订阅恢复与请求注入：
+	// IgnoreWords() 会把它与订阅 ignoreAthical 合并成最终词表。
+	store.SetDefaultIgnoreWords(o.IgnoreWords)
 
 	// 启动时恢复缓存站点列表
 	if store.TotalSites() == 0 {

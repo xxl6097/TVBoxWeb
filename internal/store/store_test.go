@@ -92,6 +92,31 @@ func TestIgnoreWordsPersistAndClean(t *testing.T) {
 	}
 }
 
+// 库级默认屏蔽词与订阅 ignoreAthical 必须取并集：
+// 订阅没写词表时默认词仍生效，订阅写了就在默认词基础上追加。
+func TestDefaultIgnoreWordsMerge(t *testing.T) {
+	if err := Init(filepath.Join(t.TempDir(), "store.json")); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		SetDefaultIgnoreWords(nil)
+		SetIgnoreWords(nil)
+	})
+
+	SetDefaultIgnoreWords([]string{"伦理片", "港台三级", " 伦理片 "})
+	SetIgnoreWords([]string{"韩国伦理", "伦理片"})
+	want := []string{"伦理片", "港台三级", "韩国伦理"}
+	if got := IgnoreWords(); !slices.Equal(got, want) {
+		t.Fatalf("默认词与订阅词应合并去重，期望 %v，实际 %v", want, got)
+	}
+
+	// 订阅没有词表时，默认词仍然生效
+	SetIgnoreWords(nil)
+	if got := IgnoreWords(); !slices.Equal(got, []string{"伦理片", "港台三级"}) {
+		t.Fatalf("订阅无词表时默认词应继续生效，实际 %v", got)
+	}
+}
+
 func TestInitRecoversFromCorruptFile(t *testing.T) {
 	dir := t.TempDir()
 	p := filepath.Join(dir, "store.json")
